@@ -86,3 +86,22 @@ Each sprint SHALL set aside a trial share of its budget, 10 percent unless the a
 - GIVEN a trial implementation run by Haiku that needed rework
 - WHEN the rework is routed
 - THEN a model trusted for that kind and size does it
+
+### Requirement: Antigravity takes trials and the work Claude cannot
+
+The author SHALL be able to register Google Antigravity models the factory may route work to. A registered Antigravity model SHALL trial like any new model, within the trial share, and SHALL otherwise run only work no Claude account can take now, ahead of Requesty overflow. While a Claude account has allowance the run may use, Claude SHALL keep the work it is trusted for.
+
+#### Scenario: Antigravity model trialled
+- GIVEN an Antigravity model registered with no runs yet
+- WHEN a 1-point triage run is routed
+- THEN the Antigravity model runs it on trial
+
+#### Scenario: Claude keeps trusted work
+- GIVEN an Antigravity model trusted for triage and a Claude account with allowance
+- WHEN a triage run is routed
+- THEN Claude runs it
+
+#### Scenario: Antigravity when Claude is short
+- GIVEN an Antigravity model trusted for triage and no Claude account with allowance the run may use
+- WHEN a triage run is routed
+- THEN the Antigravity model runs it

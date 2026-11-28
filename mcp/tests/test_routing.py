@@ -411,6 +411,7 @@ async def test_route_run_routes_from_the_users_runs_issues_and_fuel(set_user_id:
     }
     with (
         patch("tools.routing.db.list_runs", return_value=_trusted()) as list_runs,
+        patch("tools.routing.db.list_antigravity_models", return_value=[]),
         patch(
             "tools.scorecard.github.list_all_issues", new=AsyncMock(return_value=issues)
         ) as list_all_issues,
@@ -447,6 +448,7 @@ async def test_route_run_offers_no_trial_once_the_sprints_trials_spent_their_sha
     }
     with (
         patch("db.list_runs", return_value=runs),
+        patch("db.list_antigravity_models", return_value=[]),
         patch("tools.scorecard.github.list_all_issues", new=AsyncMock(return_value=issues)),
         patch("db.get_fuel", return_value=row),
         patch("tools.sprints.settings.claude_weekly_allowance_tokens", allowance_tokens),

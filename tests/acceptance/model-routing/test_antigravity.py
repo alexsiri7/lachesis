@@ -1,0 +1,148 @@
+"""Google Antigravity as a second capacity source: trials, and the work Claude cannot take."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from harness import Lachesis, scenario
+
+REPO = "owner/repo"
+AGY = "gemini-3.8-flash-low"
+NOW = datetime.now(UTC)
+
+
+async def _ok(lachesis: Lachesis, tool: str, arguments: dict[str, Any]) -> Any:
+    result = await lachesis.call_tool(tool, arguments)
+    assert not result.is_error, result.text
+    return result.json()
+
+
+def _issue(number: int) -> dict[str, Any]:
+    stamp = (NOW - timedelta(hours=2)).isoformat()
+    return {
+        "number": number,
+        "id": 1000 + number,
+        "node_id": f"I_{number}",
+        "title": f"Issue {number}",
+        "body": "",
+        "state": "closed",
+        "labels": [],
+        "assignees": [],
+        "html_url": f"https://github.com/{REPO}/issues/{number}",
+        "created_at": stamp,
+        "updated_at": stamp,
+        "closed_at": stamp,
+        "state_reason": "completed",
+    }
+
+
+async def _factory(lachesis: Lachesis, *, claude_used_percent: float) -> None:
+    await _ok(lachesis, "register_repo", {"repo": REPO})
+    await _ok(
+        lachesis,
+        "register_account",
+        {"name": "factory", "share_percent": 100, "primary": True},
+    )
+    await _ok(
+        lachesis,
+        "report_fuel",
+        {
+            "account": "factory",
+            "weekly_used_percent": claude_used_percent,
+            "weekly_resets_at": (NOW + timedelta(days=3)).isoformat(),
+            "overflow_spent_usd": 0,
+            "overflow_cap_usd": 0,
+        },
+    )
+    lachesis.github.on("GET", f"/repos/{REPO}/pulls", json=[])
+    registered = await _ok(lachesis, "register_antigravity_models", {"models": [AGY]})
+    assert registered["models"] == [AGY]
+
+
+async def _clean_triage_runs(lachesis: Lachesis, count: int) -> None:
+    """*count* clean, merged triage runs by the Antigravity model on 1-point issues."""
+    items = {}
+    for number in range(100, 100 + count):
+        items[number] = _issue(number)
+        lachesis.github.on("GET", f"/repos/{REPO}/issues/{number}", json=items[number])
+    lachesis.github.on("GET", f"/repos/{REPO}/issues", json=list(items.values()))
+    for number in items:
+        await _ok(lachesis, "size_issue", {"repo": REPO, "issue": number, "size": 1})
+        await _ok(
+            lachesis,
+            "report_usage",
+            {
+                "repo": REPO,
+                "issue": number,
+                "model": f"antigravity/{AGY}",
+                "kind": "triage",
+                "tokens_in": 50,
+                "tokens_out": 50,
+                "account": "factory",
+            },
+        )
+
+
+@scenario("model-routing", "Antigravity model trialled")
+async def test_antigravity_model_trialled(lachesis: Lachesis) -> None:
+    await _factory(lachesis, claude_used_percent=10)
+    lachesis.github.on("GET", f"/repos/{REPO}/issues", json=[])
+
+    routed = await _ok(lachesis, "route_run", {"kind": "triage", "size": 1})
+
+    assert routed["via"] == "antigravity"
+    assert routed["model"] == AGY
+    assert routed["trial"] is True
+    assert routed["account"] is None
+
+
+@scenario("model-routing", "Claude keeps trusted work")
+async def test_claude_keeps_trusted_work(lachesis: Lachesis) -> None:
+    await _factory(lachesis, claude_used_percent=10)
+    await _clean_triage_runs(lachesis, 5)
+
+    routed = await _ok(lachesis, "route_run", {"kind": "triage", "size": 1})
+
+    assert routed["via"] == "allowance"
+    assert routed["model"] == "claude"
+    assert {"model": f"antigravity/{AGY}", "trial": False} in [
+        {"model": c["model"], "trial": c["trial"]} for c in routed["candidates"]
+    ]
+
+
+@scenario("model-routing", "Antigravity when Claude is short")
+async def test_antigravity_when_claude_is_short(lachesis: Lachesis) -> None:
+    await _factory(lachesis, claude_used_percent=100)
+    await _clean_triage_runs(lachesis, 5)
+
+    routed = await _ok(lachesis, "route_run", {"kind": "triage", "size": 1})
+
+    assert routed["via"] == "antigravity"
+    assert routed["model"] == AGY
+    assert routed["trial"] is False
+
+
+async def test_registration_checks_model_ids_and_turns_off(lachesis: Lachesis) -> None:
+    bad = await lachesis.call_tool(
+        "register_antigravity_models", {"models": ["x; rm -rf /"]}
+    )
+    assert bad.is_error
+    await _ok(lachesis, "register_antigravity_models", {"models": [AGY, AGY]})
+    assert (await _ok(lachesis, "list_antigravity_models", {}))["models"] == [AGY]
+    await _ok(lachesis, "register_antigravity_models", {"models": []})
+    assert (await _ok(lachesis, "list_antigravity_models", {}))["models"] == []
+
+
+async def test_no_antigravity_registered_routes_as_before(lachesis: Lachesis) -> None:
+    await _ok(
+        lachesis,
+        "register_account",
+        {"name": "factory", "share_percent": 100, "primary": True},
+    )
+    lachesis.github.on("GET", f"/repos/{REPO}/issues", json=[])
+
+    routed = await _ok(lachesis, "route_run", {"kind": "triage", "size": 1})
+
+    assert routed["via"] == "allowance"
+    assert routed["model"] == "claude"

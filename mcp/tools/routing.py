@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any, get_args
 
@@ -11,13 +12,30 @@ from settings import settings
 from .fuel import read
 from .repos import _require_user_id
 from .requirements import _resolve_repo
-from .scorecard import closed_issues, failed, scorecard
+from .scorecard import TRIAL_KINDS, _kind_score, closed_issues, failed, scorecard
 
 CLAUDE = "claude"
+ANTIGRAVITY = "antigravity"
+ANTIGRAVITY_PREFIX = f"{ANTIGRAVITY}/"
+_AGY_MODEL = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 
 
 def is_claude(model: str) -> bool:
-    return CLAUDE in model.lower()
+    return CLAUDE in model.lower() and not is_antigravity(model)
+
+
+def is_antigravity(model: str) -> bool:
+    """Whether *model* runs on Google Antigravity: reported as ``antigravity/<agy model>``."""
+    return model.startswith(ANTIGRAVITY_PREFIX)
+
+
+def check_agy_model(model: str) -> str:
+    model = model.strip()
+    if not _AGY_MODEL.match(model):
+        raise ValueError(
+            f"an Antigravity model is an agy model id like gemini-3.8-flash-low, got {model!r}"
+        )
+    return model
 
 
 def prices(runs: list[dict[str, Any]]) -> dict[str, float]:
@@ -26,7 +44,7 @@ def prices(runs: list[dict[str, Any]]) -> dict[str, float]:
     cost: dict[str, float] = {}
     tokens: dict[str, int] = {}
     for run in runs:
-        if is_claude(run["model"]) or run["cost_usd"] is None:
+        if is_claude(run["model"]) or is_antigravity(run["model"]) or run["cost_usd"] is None:
             continue
         cost[run["model"]] = cost.get(run["model"], 0.0) + run["cost_usd"]
         tokens[run["model"]] = tokens.get(run["model"], 0) + run["tokens_in"] + run["tokens_out"]
@@ -154,8 +172,14 @@ def options(
     closed: dict[str, set[int]],
     claude_price: float,
     trusted_only: bool = False,
+    antigravity: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return the models a *kind* run of *size* may use, cheapest first.
+
+    The registered *antigravity* models (``antigravity/<id>``) are candidates too, with no
+    observed price: they run on the owner's Antigravity plan, priced like Claude so that a
+    trial wins a tie and Claude wins it otherwise. One with no runs yet may trial the
+    trial kinds, like any new model.
 
     CLAUDE is trusted for every kind and size; any other model must earn trust, or be due
     a trial, as :func:`_trial` says, and with *trusted_only* must be trusted. An overflow
@@ -172,11 +196,18 @@ def options(
     }
     found = [_option(CLAUDE, False, scores.get(CLAUDE), claude_price)]
     for model, score in scores.items():
-        if model == CLAUDE or not (is_claude(model) or model in known):
+        if model == CLAUDE or is_antigravity(model) or not (is_claude(model) or model in known):
             continue
         trial = _trial(score, size)
         if trial is False or (trial and not trusted_only):
             found.append(_option(model, trial, score, known.get(model, claude_price)))
+    for model in antigravity or []:
+        score = scores.get(model)
+        if score is None:
+            score = {**_kind_score([], closed), "may_trial": kind in TRIAL_KINDS}
+        trial = _trial(score, size)
+        if trial is False or (trial and not trusted_only):
+            found.append(_option(model, trial, score, claude_price))
     by_point = all(option["usd_per_point"] is not None for option in found)
     return sorted(
         found,
@@ -213,6 +244,7 @@ def route(
     accounts: list[dict[str, Any]] | None = None,
     size: int | None = None,
     no_trials: str | None = None,
+    antigravity: list[str] | None = None,
 ) -> dict[str, Any]:
     """Choose the model for a *kind* run of *size* from its :func:`options`: the cheapest
     overflow model when it costs less than every Claude model and overflow is available,
@@ -220,10 +252,29 @@ def route(
     else none. With *no_trials*, the reason no trial may run, only trusted models do.
 
     With registered *accounts*, Claude is available only through an account
-    :func:`choose_account` picks, and the choice names it as ``account``."""
-    ranked = options(kind, size, runs, closed, claude_price, trusted_only=no_trials is not None)
+    :func:`choose_account` picks, and the choice names it as ``account``.
+
+    Registered *antigravity* models take trials (``via`` ``antigravity``, within the trial
+    share like any trial), and otherwise only the work Claude cannot take now: when no
+    account has allowance the run may use, or every one is ahead of its pace. Then a
+    trusted Antigravity model runs it before Requesty overflow. ``model`` is then the agy
+    model id, without the ``antigravity/`` prefix."""
+    ranked = options(
+        kind,
+        size,
+        runs,
+        closed,
+        claude_price,
+        trusted_only=no_trials is not None,
+        antigravity=antigravity,
+    )
     allowance = [option for option in ranked if is_claude(option["model"])]
-    overflow = [option for option in ranked if not is_claude(option["model"])]
+    agy = [option for option in ranked if is_antigravity(option["model"])]
+    overflow = [
+        option
+        for option in ranked
+        if not is_claude(option["model"]) and not is_antigravity(option["model"])
+    ]
     claude_available, overflow_available = fuel_available(fuel, emergency)
     account: dict[str, Any] | None = None
     held_by_pace = False
@@ -235,10 +286,13 @@ def route(
     def choose(option: dict[str, Any] | None, via: str | None, reason: str) -> dict[str, Any]:
         if no_trials is not None:
             reason = f"{no_trials}, so only a trusted model runs it; {reason}"
+        model = option["model"] if option is not None else None
+        if model is not None and via == ANTIGRAVITY:
+            model = model.removeprefix(ANTIGRAVITY_PREFIX)
         return {
             "kind": kind,
             "size": size,
-            "model": option["model"] if option is not None else None,
+            "model": model,
             "trial": option["trial"] if option is not None else False,
             "via": via,
             "account": account["name"] if account is not None and via == "allowance" else None,
@@ -254,6 +308,10 @@ def route(
 
     if overflow_available and overflow and ranked[0] is overflow[0]:
         return choose(overflow[0], "requesty", f"{standing(overflow[0])} and cheaper than Claude")
+    agy_trials = [option for option in agy if option["trial"]]
+    if agy_trials:
+        return choose(agy_trials[0], ANTIGRAVITY, f"{standing(agy_trials[0])} on Antigravity")
+    agy_trusted = [option for option in agy if not option["trial"]]
     if claude_available:
         best = allowance[0]
         if best["model"] == CLAUDE:
@@ -263,6 +321,13 @@ def route(
         if account is not None:
             reason += f"; account {account['name']} has the most allowance the run may use"
         return choose(best, "allowance", reason)
+    if agy_trusted:
+        short = (
+            "every Claude account with allowance left is ahead of its pace"
+            if held_by_pace
+            else "no Claude account has allowance the run may use"
+        )
+        return choose(agy_trusted[0], ANTIGRAVITY, f"{standing(agy_trusted[0])}; {short}")
     if held_by_pace:
         return choose(
             None,
@@ -333,6 +398,7 @@ async def route_run(
         if trial_share(user_id, budget, runs, closed)["left_tokens"] <= 0:
             no_trials = "trials have spent the sprint's trial share"
     fuel = read(user_id, now)
+    antigravity = [ANTIGRAVITY_PREFIX + model for model in db.list_antigravity_models(user_id)]
     return route(
         kind,
         runs,
@@ -343,4 +409,17 @@ async def route_run(
         fuel["accounts"],
         size,
         no_trials,
+        antigravity,
     )
+
+
+async def register_antigravity_models(models: list[str]) -> dict[str, Any]:
+    """Set the Google Antigravity models the factory may route work to, replacing any set
+    before, as ids that ``agy models`` lists. An empty list turns Antigravity routing off."""
+    checked = sorted({check_agy_model(model) for model in models})
+    return {"models": db.set_antigravity_models(_require_user_id(), checked)}
+
+
+async def list_antigravity_models() -> dict[str, Any]:
+    """Return the registered Google Antigravity models."""
+    return {"models": db.list_antigravity_models(_require_user_id())}
