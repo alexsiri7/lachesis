@@ -20,7 +20,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 import db
 import github
 from auth import current_db_user_id, decode_jwt_ignoring_expiry, resolve_user_id_from_jwt
-from oauth import create_jwt, exchange_google_code
+from oauth import create_jwt, exchange_google_code, google_authorize_url
 from settings import settings
 from status import canonical_status
 from tools import fuel as fuel_tools
@@ -226,18 +226,6 @@ def _cut_to_fit(text: str, build: Callable[[str], str]) -> str:
     return text[:low] + "…" if low else ""
 
 
-def _google_auth_url(redirect_uri: str, state: str) -> str:
-    params = {
-        "client_id": settings.google_client_id,
-        "redirect_uri": redirect_uri,
-        "response_type": "code",
-        "scope": "openid email",
-        "state": state,
-        "prompt": "select_account",
-    }
-    return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)
-
-
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -389,7 +377,7 @@ async def web_login(request: Request) -> Response:
     state = secrets.token_urlsafe(16)
     base = settings.mcp_base_url.rstrip("/")
     redirect_uri = f"{base}/web/callback"
-    login_url = _google_auth_url(redirect_uri, state)
+    login_url = google_authorize_url(redirect_uri, state, offline=False)
 
     response = _render("login.html", user_email=None, login_url=login_url, expired=expired)
     # Store state in short-lived cookie (10 min) to verify in callback
