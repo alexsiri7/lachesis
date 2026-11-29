@@ -713,10 +713,30 @@ mcp.tool(
         "none, with the `reason`. `via` is `allowance` for a Claude model and `requesty` "
         "for any other. Overflow prices are per million tokens, observed from the costs "
         "runs reported; Claude models cost the configured Claude price; an overflow model "
-        "that never reported a cost is not a candidate. Derived on every read."
+        "that never reported a cost is not a candidate. Registered Google Antigravity "
+        "models (register_antigravity_models), reported as `antigravity/<model>`, are "
+        "candidates priced like Claude, a new one trialling the trial kinds: a trial on "
+        "one is routed first, `via` `antigravity`, and a trusted one runs only the work no "
+        "Claude account can take now (none with allowance the run may use, or all ahead of "
+        "their pace), before overflow; `model` is then the agy model id. Derived on every "
+        "read."
     ),
     annotations=ToolAnnotations(readOnlyHint=True),
 )(routing_tools.route_run)
+
+mcp.tool(
+    description=(
+        "Set the Google Antigravity models the factory may route work to, as `models`: agy "
+        "model ids such as gemini-3.8-flash-medium, replacing the set registered before. An "
+        "empty list turns Antigravity routing off. Runs on them are reported to report_usage "
+        "as `antigravity/<model>`. Returns the registered models."
+    ),
+)(routing_tools.register_antigravity_models)
+
+mcp.tool(
+    description="Return the registered Google Antigravity models the factory may route to.",
+    annotations=ToolAnnotations(readOnlyHint=True),
+)(routing_tools.list_antigravity_models)
 
 mcp.tool(
     description=(

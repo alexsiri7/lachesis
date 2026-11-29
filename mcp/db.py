@@ -16,6 +16,7 @@ Tables (all namespaced lachesis_):
                             the issues in other repositories it waits on
   lachesis_milestones     — milestones and when the author started or dropped them
   lachesis_milestone_spec_changes — the spec changes each milestone groups, one milestone each
+  lachesis_antigravity_models — the Google Antigravity (agy) model ids the factory may route to
   lachesis_accounts       — the Claude accounts the factory may use: share, five-hour
                             pause threshold, and which one is primary
   lachesis_fuel           — the latest allowance status reported for each account
@@ -1424,6 +1425,33 @@ def register_account(
     if row is None:
         raise RuntimeError(f"register_account returned no row for {name!r}")
     return dict(row)
+
+
+def set_antigravity_models(user_id: str, models: list[str]) -> list[str]:
+    """Replace the user's registered Antigravity models with *models*; return them sorted."""
+    with _engine().begin() as conn:
+        conn.execute(
+            text("DELETE FROM lachesis_antigravity_models WHERE user_id = :user_id"),
+            {"user_id": user_id},
+        )
+        for model in models:
+            conn.execute(
+                text(
+                    "INSERT INTO lachesis_antigravity_models (user_id, model)"
+                    " VALUES (:user_id, :model) ON CONFLICT DO NOTHING"
+                ),
+                {"user_id": user_id, "model": model},
+            )
+    return list_antigravity_models(user_id)
+
+
+def list_antigravity_models(user_id: str) -> list[str]:
+    """Return the user's registered Antigravity model ids, sorted."""
+    sql = text(
+        "SELECT model FROM lachesis_antigravity_models WHERE user_id = :user_id ORDER BY model"
+    )
+    with _engine().connect() as conn:
+        return [row[0] for row in conn.execute(sql, {"user_id": user_id}).all()]
 
 
 def list_accounts(user_id: str) -> list[dict[str, Any]]:
