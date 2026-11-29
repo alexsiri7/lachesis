@@ -342,9 +342,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
             client_id,
             flow_key[:12],
         )
-        google_url = google_authorize_url(
-            f"{_base_url()}/oauth/callback", flow_key, offline=True
-        )
+        google_url = google_authorize_url(f"{_base_url()}/oauth/callback", flow_key, offline=True)
         return RedirectResponse(url=google_url, status_code=302)
 
     # -----------------------------------------------------------------------
