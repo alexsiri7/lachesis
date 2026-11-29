@@ -89,6 +89,18 @@ def ping() -> None:
         conn.execute(text("SELECT 1 FROM lachesis_users LIMIT 1"))
 
 
+def _returning_one(conn: Connection, sql: Any, params: dict[str, Any], what: str) -> dict[str, Any]:
+    """Run an INSERT ... RETURNING statement and return its one row as a dict.
+
+    Raises if the statement returned no row (it always should, since every
+    caller upserts exactly one row).
+    """
+    row = conn.execute(sql, params).mappings().first()
+    if row is None:
+        raise RuntimeError(f"{what} returned no row for {params!r}")
+    return dict(row)
+
+
 # ---------------------------------------------------------------------------
 # lachesis_users
 # ---------------------------------------------------------------------------
@@ -107,11 +119,7 @@ def upsert_user(google_id: str, email: str) -> dict[str, Any]:
         """
     )
     with _engine().begin() as conn:
-        result = conn.execute(sql, {"google_id": google_id, "email": email})
-        row = result.mappings().first()
-    if row is None:
-        raise RuntimeError(f"upsert_user returned no row for google_id={google_id!r}")
-    return dict(row)
+        return _returning_one(conn, sql, {"google_id": google_id, "email": email}, "upsert_user")
 
 
 # ---------------------------------------------------------------------------
@@ -143,11 +151,7 @@ def register_repo(
     )
     params = {"user_id": user_id, "repo_name": repo_name, "landing_signal": landing_signal}
     with _engine().begin() as conn:
-        result = conn.execute(sql, params)
-        row = result.mappings().first()
-    if row is None:
-        raise RuntimeError(f"register_repo returned no row for user_id={user_id!r}")
-    return dict(row)
+        return _returning_one(conn, sql, params, "register_repo")
 
 
 def unregister_repo(user_id: str, repo_name: str) -> None:

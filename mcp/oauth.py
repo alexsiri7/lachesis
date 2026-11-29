@@ -77,6 +77,28 @@ def create_jwt(user_id: str, email: str | None, lachesis_uid: str | None = None)
     return str(jwt.encode(payload, settings.secret_key, algorithm="HS256"))
 
 
+def google_authorize_url(redirect_uri: str, state: str, *, offline: bool) -> str:
+    """URL to Google's OAuth consent screen.
+
+    *offline* requests a refresh-capable grant (``access_type=offline,
+    prompt=consent``), needed by the MCP authorization-code flow; the
+    cookie-session web login only needs ``prompt=select_account``.
+    """
+    params = {
+        "client_id": settings.google_client_id,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid email",
+        "state": state,
+    }
+    if offline:
+        params["access_type"] = "offline"
+        params["prompt"] = "consent"
+    else:
+        params["prompt"] = "select_account"
+    return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)
+
+
 def _pkce_s256(verifier: str) -> str:
     """Compute ``BASE64URL(SHA256(verifier))`` with no padding (RFC 7636 §4.6)."""
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
@@ -320,16 +342,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
             client_id,
             flow_key[:12],
         )
-        google_params = {
-            "client_id": settings.google_client_id,
-            "redirect_uri": f"{_base_url()}/oauth/callback",
-            "response_type": "code",
-            "scope": "openid email",
-            "state": flow_key,
-            "access_type": "offline",
-            "prompt": "consent",
-        }
-        google_url = f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(google_params)}"
+        google_url = google_authorize_url(f"{_base_url()}/oauth/callback", flow_key, offline=True)
         return RedirectResponse(url=google_url, status_code=302)
 
     # -----------------------------------------------------------------------

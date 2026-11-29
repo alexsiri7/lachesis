@@ -9,21 +9,18 @@ import re
 import secrets
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlencode
 
 import frontmatter
 from jinja2 import Environment, FileSystemLoader, select_autoescape
-from jose import JWTError
-from jose import jwt as jose_jwt
-from jose.exceptions import ExpiredSignatureError
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 import db
 import github
-from auth import current_db_user_id
-from oauth import create_jwt, exchange_google_code
+from auth import current_db_user_id, decode_jwt_ignoring_expiry, resolve_user_id_from_jwt
+from oauth import create_jwt, exchange_google_code, google_authorize_url
 from settings import settings
 from status import canonical_status
 from tools import fuel as fuel_tools
@@ -163,17 +160,13 @@ def _get_web_user_status(
     token = request.cookies.get(_COOKIE_NAME)
     if not token or not settings.secret_key:
         return ("missing", None)
-    try:
-        payload = jose_jwt.decode(token, settings.secret_key, algorithms=["HS256"])
-    except ExpiredSignatureError:
+    if decode_jwt_ignoring_expiry(token) is None:
+        return ("missing", None)
+    resolved = resolve_user_id_from_jwt(token)
+    if resolved is None:
         return ("expired", None)
-    except JWTError as exc:
-        logger.debug("_get_web_user_status: JWT decode failed: %s", exc)
-        return ("missing", None)
-    email = payload.get("email", "")
-    if settings.allowed_email and email != settings.allowed_email:
-        return ("missing", None)
-    return ("ok", cast(dict[str, Any], payload))
+    sub, email, lachesis_uid = resolved
+    return ("ok", {"sub": sub, "email": email, "lachesis_uid": lachesis_uid})
 
 
 def _waited(since: str, now: datetime) -> str:
@@ -231,18 +224,6 @@ def _cut_to_fit(text: str, build: Callable[[str], str]) -> str:
         else:
             high = middle - 1
     return text[:low] + "…" if low else ""
-
-
-def _google_auth_url(redirect_uri: str, state: str) -> str:
-    params = {
-        "client_id": settings.google_client_id,
-        "redirect_uri": redirect_uri,
-        "response_type": "code",
-        "scope": "openid email",
-        "state": state,
-        "prompt": "select_account",
-    }
-    return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode(params)
 
 
 # ---------------------------------------------------------------------------
@@ -396,7 +377,7 @@ async def web_login(request: Request) -> Response:
     state = secrets.token_urlsafe(16)
     base = settings.mcp_base_url.rstrip("/")
     redirect_uri = f"{base}/web/callback"
-    login_url = _google_auth_url(redirect_uri, state)
+    login_url = google_authorize_url(redirect_uri, state, offline=False)
 
     response = _render("login.html", user_email=None, login_url=login_url, expired=expired)
     # Store state in short-lived cookie (10 min) to verify in callback
