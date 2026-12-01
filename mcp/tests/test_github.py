@@ -1244,6 +1244,25 @@ async def test_list_all_issues_reads_every_page_in_order(httpx_mock: HTTPXMock) 
     assert sorted(requested) == [1, 2, 3]
 
 
+async def test_list_all_issues_follows_a_moved_repositorys_redirect(
+    httpx_mock: HTTPXMock,
+) -> None:
+    """GitHub answers a moved repository's old name with a redirect to its new home."""
+    httpx_mock.add_response(
+        url=re.compile(r"https://api\.github\.com/repos/old-owner/repo/issues\?.*"),
+        status_code=301,
+        headers={"Location": "https://api.github.com/repositories/42/issues?state=all&page=1"},
+    )
+    httpx_mock.add_response(
+        url=re.compile(r"https://api\.github\.com/repositories/42/issues\?.*"),
+        json=_page([2, 1]),
+    )
+
+    items = await list_all_issues("old-owner/repo")
+
+    assert [item["number"] for item in items] == [2, 1]
+
+
 async def test_list_all_issues_fetches_the_pages_the_newest_number_bounds_at_once(
     httpx_mock: HTTPXMock,
 ) -> None:
