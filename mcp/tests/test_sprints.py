@@ -506,6 +506,31 @@ async def test_read_sprint_plans_the_repos_it_can_read(set_user_id: str) -> None
     assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/b", 2)]
 
 
+async def test_read_sprint_names_a_repo_whose_runs_it_cannot_price(set_user_id: str) -> None:
+    run = {**_ledger_run(1, "claude", 10), "repo_name": "owner/a"}
+    with (
+        _two_repos(unreadable="owner/a"),
+        patch("db.list_runs", return_value=[run]),
+    ):
+        result = await read_sprint()
+
+    assert result["unreadable"] == ["owner/a"]
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/b", 2)]
+
+
+async def test_read_sprint_names_every_repo_when_the_audits_cannot_be_read(
+    set_user_id: str,
+) -> None:
+    with (
+        _two_repos(),
+        patch("tools.sprints.audit_history", AsyncMock(side_effect=RuntimeError("gone"))),
+    ):
+        result = await read_sprint()
+
+    assert result["unreadable"] == ["owner/a", "owner/b"]
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
+
+
 async def test_read_sprint_reads_the_repos_at_once(set_user_id: str) -> None:
     # One after another, the listings of both repos alone outlast the deadline.
     with (

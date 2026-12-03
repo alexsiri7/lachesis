@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, get_args
 
 import db
@@ -10,6 +11,8 @@ import github
 
 from .repos import _require_user_id
 from .requirements import _resolve_repo
+
+logger = logging.getLogger(__name__)
 
 TRUST_AFTER_CLEAN_RUNS = 5
 TRUST_WINDOW = 5
@@ -187,14 +190,19 @@ async def closed_issues(
 ) -> dict[str, set[int]]:
     """Return the closed issue numbers of every repository with *runs*, read from GitHub.
 
-    A repository not listed by the event loop time *deadline* is left out."""
+    With a *deadline* (event loop time), a repository not listed by then, or whose listing
+    fails, is left out; without one, a failed listing raises, so no run is judged unmerged
+    for want of a read."""
     repos = sorted({run["repo_name"] for run in runs})
 
     async def listing(repo: str) -> list[github.IssueSummary] | None:
         try:
             async with asyncio.timeout_at(deadline):
                 return await github.list_all_issues(repo)
-        except TimeoutError:
+        except Exception:
+            if deadline is None:
+                raise
+            logger.warning("could not list the closed issues of %s", repo)
             return None
 
     listings = await asyncio.gather(*(listing(repo) for repo in repos))

@@ -445,3 +445,16 @@ async def test_read_scorecard_with_no_runs_reads_nothing_from_github(set_user_id
         assert await read_scorecard() == {"models": []}
 
     list_all_issues.assert_not_called()
+
+
+async def test_read_scorecard_fails_when_a_repository_cannot_be_listed(set_user_id: str) -> None:
+    # Leaving the repository out would judge its runs unmerged.
+    with (
+        patch("tools.scorecard.db.list_runs", return_value=[_run(1)]),
+        patch(
+            "tools.scorecard.github.list_all_issues",
+            new=AsyncMock(side_effect=RuntimeError("gone")),
+        ),
+        pytest.raises(RuntimeError, match="gone"),
+    ):
+        await read_scorecard()

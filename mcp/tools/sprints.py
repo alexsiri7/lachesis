@@ -396,8 +396,8 @@ async def _read_sprint() -> dict[str, Any]:
         try:
             async with asyncio.timeout_at(deadline):
                 return await audit_history(user_id)
-        except TimeoutError:
-            logger.warning("read_sprint: the audit history was not read in time")
+        except Exception as exc:
+            logger.warning("read_sprint: could not read the audit history error=%r", exc)
             return {"due": [], "unreadable": repos}
 
     # Repositories are read concurrently and against one deadline: what is not read by then
