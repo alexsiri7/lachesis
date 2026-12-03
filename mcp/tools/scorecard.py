@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any, get_args
 
 import db
@@ -10,6 +11,8 @@ import github
 
 from .repos import _require_user_id
 from .requirements import _resolve_repo
+
+logger = logging.getLogger(__name__)
 
 TRUST_AFTER_CLEAN_RUNS = 5
 TRUST_WINDOW = 5
@@ -182,10 +185,27 @@ async def report_run_outcome(
     return db.record_run_outcome(user_id, repo, issue, kind, outcome)
 
 
-async def closed_issues(runs: list[dict[str, Any]]) -> dict[str, set[int]]:
-    """Return the closed issue numbers of every repository with *runs*, read from GitHub."""
+async def closed_issues(
+    runs: list[dict[str, Any]], deadline: float | None = None
+) -> dict[str, set[int]]:
+    """Return the closed issue numbers of every repository with *runs*, read from GitHub.
+
+    With a *deadline* (event loop time), a repository not listed by then, or whose listing
+    fails, is left out; without one, a failed listing raises, so no run is judged unmerged
+    for want of a read."""
     repos = sorted({run["repo_name"] for run in runs})
-    listings = await asyncio.gather(*(github.list_all_issues(repo) for repo in repos))
+
+    async def listing(repo: str) -> list[github.IssueSummary] | None:
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await github.list_all_issues(repo)
+        except Exception:
+            if deadline is None:
+                raise
+            logger.warning("could not list the closed issues of %s", repo)
+            return None
+
+    listings = await asyncio.gather(*(listing(repo) for repo in repos))
     return {
         repo: {
             item["number"]
@@ -193,6 +213,7 @@ async def closed_issues(runs: list[dict[str, Any]]) -> dict[str, set[int]]:
             if not item["is_pull_request"] and item["state"] == "closed"
         }
         for repo, issues in zip(repos, listings, strict=True)
+        if issues is not None
     }
 
 

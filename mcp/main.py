@@ -768,7 +768,10 @@ mcp.tool(
         "and models of past issues (as estimate_issue measures it) with its "
         "`price_confidence`; `capacity_points`, the budget divided by that price (null with "
         "no history); and `planned_points`, the sizes of the planned issues. Derived on every "
-        "read, so it follows focus changes. `reported` is false when no fuel has been "
+        "read, so it follows focus changes. `unreadable` names the repositories whose "
+        "backlog, issues or audits could not be read, or were not read within "
+        f"{sprint_tools._SPRINT_SECONDS} seconds, the call's time limit; the plan and "
+        "price leave out what was not read. `reported` is false when no fuel has been "
         "reported."
     ),
     annotations=ToolAnnotations(readOnlyHint=True),
