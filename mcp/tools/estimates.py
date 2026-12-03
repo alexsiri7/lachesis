@@ -3,6 +3,7 @@ what an issue should cost."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, NamedTuple, TypedDict, get_args
 
@@ -74,18 +75,28 @@ def past_issues(
     ]
 
 
-async def factory_history(user_id: str) -> tuple[list[PastIssue], list[str]]:
+async def factory_history(
+    user_id: str, deadline: float | None = None
+) -> tuple[list[PastIssue], list[str]]:
     """Return the past issues of every registered repository, and the repositories whose
-    issues could not be listed."""
+    issues could not be listed, or not by the event loop time *deadline*."""
     sizes = db.sizes_by_issue(user_id)
-    past: list[PastIssue] = []
-    unreadable: list[str] = []
-    for repo_name in [row["repo_name"] for row in db.list_repos(user_id)]:
-        repo = normalize_repo(repo_name)
+    repo_names = [row["repo_name"] for row in db.list_repos(user_id)]
+
+    async def listing(repo: str) -> list[github.IssueSummary] | None:
         try:
-            issues = await github.list_all_issues(repo)
+            async with asyncio.timeout_at(deadline):
+                return await github.list_all_issues(repo)
         except Exception:
             logger.warning("could not list the issues of %s to price a point", repo)
+            return None
+
+    listings = await asyncio.gather(*(listing(normalize_repo(name)) for name in repo_names))
+    past: list[PastIssue] = []
+    unreadable: list[str] = []
+    for repo_name, issues in zip(repo_names, listings, strict=True):
+        repo = normalize_repo(repo_name)
+        if issues is None:
             unreadable.append(repo)
             continue
         past += past_issues(

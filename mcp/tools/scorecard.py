@@ -182,10 +182,22 @@ async def report_run_outcome(
     return db.record_run_outcome(user_id, repo, issue, kind, outcome)
 
 
-async def closed_issues(runs: list[dict[str, Any]]) -> dict[str, set[int]]:
-    """Return the closed issue numbers of every repository with *runs*, read from GitHub."""
+async def closed_issues(
+    runs: list[dict[str, Any]], deadline: float | None = None
+) -> dict[str, set[int]]:
+    """Return the closed issue numbers of every repository with *runs*, read from GitHub.
+
+    A repository not listed by the event loop time *deadline* is left out."""
     repos = sorted({run["repo_name"] for run in runs})
-    listings = await asyncio.gather(*(github.list_all_issues(repo) for repo in repos))
+
+    async def listing(repo: str) -> list[github.IssueSummary] | None:
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await github.list_all_issues(repo)
+        except TimeoutError:
+            return None
+
+    listings = await asyncio.gather(*(listing(repo) for repo in repos))
     return {
         repo: {
             item["number"]
@@ -193,6 +205,7 @@ async def closed_issues(runs: list[dict[str, Any]]) -> dict[str, set[int]]:
             if not item["is_pull_request"] and item["state"] == "closed"
         }
         for repo, issues in zip(repos, listings, strict=True)
+        if issues is not None
     }
 
 

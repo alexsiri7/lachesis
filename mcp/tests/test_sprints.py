@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -205,8 +206,10 @@ def _two_repos(
     focus: list[dict] | None = None,
     unreadable: str | None = None,
     sizes: dict[tuple[str, int], int] | None = None,
+    delays: dict[str, float] | None = None,
 ):
-    """Repos A and B, each with one recent issue estimated at 60 of 100 tokens left."""
+    """Repos A and B, each with one recent issue estimated at 60 of 100 tokens left; each
+    GitHub read of a repo in *delays* takes that many seconds."""
     now = datetime.now(UTC)
     open_issues = {
         "owner/a": [_open_issue(1, now - timedelta(hours=2))],
@@ -214,11 +217,13 @@ def _two_repos(
     }
 
     async def list_open_issues(repo: str) -> list[dict[str, Any]]:
+        await asyncio.sleep((delays or {}).get(repo, 0))
         if repo == unreadable:
             raise RuntimeError("gone")
         return open_issues[repo]
 
     async def list_all_issues(repo: str) -> list[dict[str, Any]]:
+        await asyncio.sleep((delays or {}).get(repo, 0))
         if repo == unreadable:
             raise RuntimeError("gone")
         return [{**item, "state": "closed", "is_pull_request": False} for item in closed[repo]]
@@ -499,6 +504,49 @@ async def test_read_sprint_plans_the_repos_it_can_read(set_user_id: str) -> None
 
     assert result["unreadable"] == ["owner/a"]
     assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/b", 2)]
+
+
+async def test_read_sprint_reads_the_repos_at_once(set_user_id: str) -> None:
+    # One after another, the listings of both repos alone outlast the deadline.
+    with (
+        _two_repos(delays={"owner/a": 0.2, "owner/b": 0.2}),
+        patch("tools.sprints._SPRINT_SECONDS", 0.35),
+    ):
+        result = await read_sprint()
+
+    assert result["unreadable"] == []
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
+
+
+async def test_read_sprint_names_a_repo_it_did_not_read_in_time(set_user_id: str) -> None:
+    run = {**_ledger_run(1, "claude", 10), "repo_name": "owner/a"}
+    with (
+        _two_repos(delays={"owner/a": 60}),
+        patch("db.list_runs", return_value=[run]),
+        patch("tools.sprints._SPRINT_SECONDS", 0.2),
+    ):
+        result = await asyncio.wait_for(read_sprint(), 5)
+
+    assert result["unreadable"] == ["owner/a"]
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/b", 2)]
+
+
+async def test_read_sprint_names_every_repo_when_the_audits_are_not_read_in_time(
+    set_user_id: str,
+) -> None:
+    async def audit_history(_user_id: str) -> dict[str, Any]:
+        await asyncio.sleep(60)
+        raise AssertionError("not cut short")
+
+    with (
+        _two_repos(),
+        patch("tools.sprints.audit_history", audit_history),
+        patch("tools.sprints._SPRINT_SECONDS", 0.2),
+    ):
+        result = await asyncio.wait_for(read_sprint(), 5)
+
+    assert result["unreadable"] == ["owner/a", "owner/b"]
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
 
 
 async def test_read_sprint_with_no_fuel_has_no_sprint(set_user_id: str) -> None:

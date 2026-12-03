@@ -3,6 +3,7 @@ report on each week that ended."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 from datetime import UTC, datetime
@@ -347,10 +348,20 @@ def trial_issues(
     return found
 
 
+_SPRINT_CONCURRENCY = 6
+# The whole call must answer inside the MCP client's timeout: what GitHub has not
+# answered by then is named unreadable, not waited for.
+_SPRINT_SECONDS = 25
+
+
 async def read_sprint() -> dict[str, Any]:
     """Return the current sprint: its dates, budget and the shares of it kept for trials
     and for improvement work, spending, the price of a point and the capacity in points it
-    gives, and the plan of issues and due audits."""
+    gives, and the plan of issues and due audits.
+
+    The call reads GitHub for at most ``_SPRINT_SECONDS`` seconds from when it starts:
+    a repository whose backlog, issues or audits it did not read by then is named in
+    ``unreadable``, like one that could not be read at all, and planned without."""
     # The backlogs, the audits and the factory history read the same whole listings.
     with github.sharing_listings():
         return await _read_sprint()
@@ -367,29 +378,55 @@ async def _read_sprint() -> dict[str, Any]:
             "report_fuel.",
         }
 
-    entries: list[tuple[tuple[Any, ...], int, dict[str, Any]]] = []
-    unreadable: list[str] = []
     repos = [normalize_repo(row["repo_name"]) for row in db.list_repos(user_id)]
-    for index, repo in enumerate(repos):
+    runs = db.list_runs(user_id)
+    deadline = asyncio.get_running_loop().time() + _SPRINT_SECONDS
+    limit = asyncio.Semaphore(_SPRINT_CONCURRENCY)
+
+    async def backlog(repo: str) -> list[dict[str, Any]] | None:
         try:
-            order = await _backlog_order(repo, user_id, now)
+            # Outside the semaphore, so a repo still waiting for a slot is cut too.
+            async with asyncio.timeout_at(deadline), limit:
+                return await _backlog_order(repo, user_id, now)
         except Exception:
             logger.warning("read_sprint: could not read the backlog of %s", repo)
+            return None
+
+    async def audits_in_time() -> dict[str, Any]:
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await audit_history(user_id)
+        except TimeoutError:
+            logger.warning("read_sprint: the audit history was not read in time")
+            return {"due": [], "unreadable": repos}
+
+    # Repositories are read concurrently and against one deadline: what is not read by then
+    # is named unreadable, not waited for.
+    orders, audits, closed, (history, unlisted) = await asyncio.gather(
+        asyncio.gather(*(backlog(repo) for repo in repos)),
+        audits_in_time(),
+        closed_issues(runs, deadline),
+        factory_history(user_id, deadline),
+    )
+    entries: list[tuple[tuple[Any, ...], int, dict[str, Any]]] = []
+    unreadable: list[str] = []
+    for index, (repo, order) in enumerate(zip(repos, orders, strict=True)):
+        if order is None:
             unreadable.append(repo)
             continue
         entries.extend((item["sort_key"], index, {**item, "repo": repo}) for item in order)
     # Tiers and creation times compare across repos; registration order only breaks a tie.
     entries.sort(key=lambda entry: entry[:2])
+    unclosed = [
+        normalize_repo(repo) for repo in sorted({run["repo_name"] for run in runs} - closed.keys())
+    ]
 
     sizes = {
         (normalize_repo(repo), issue): size
         for (repo, issue), size in db.sizes_by_issue(user_id).items()
     }
     improvement_tokens = budget["budget_tokens"] * settings.improvement_share_percent // 100
-    audits = await audit_history(user_id)
     estimates = db.list_estimates(user_id)
-    runs = db.list_runs(user_id)
-    closed = await closed_issues(runs)
     trials = trial_share(user_id, budget, runs, closed)
     plan, not_planned = plan_with_improvement(
         [entry for _, _, entry in entries],
@@ -413,7 +450,6 @@ async def _read_sprint() -> dict[str, Any]:
         ),
         trials["left_tokens"],
     )
-    history, unlisted = await factory_history(user_id)
     price = price_per_point(history)
     return {
         "reported": True,
@@ -428,7 +464,9 @@ async def _read_sprint() -> dict[str, Any]:
         "planned_tokens": _planned_tokens(plan),
         "planned_points": sum(item.get("size") or 0 for item in plan if not item.get("split")),
         "not_planned": not_planned,
-        "unreadable": list(dict.fromkeys([*unreadable, *unlisted, *audits["unreadable"]])),
+        "unreadable": list(
+            dict.fromkeys([*unreadable, *unlisted, *audits["unreadable"], *unclosed])
+        ),
     }
 
 
