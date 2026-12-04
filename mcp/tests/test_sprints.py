@@ -561,25 +561,19 @@ async def test_read_sprint_reads_the_backlog_records_off_the_event_loop(set_user
 
 
 async def test_read_sprint_reads_the_usage_history_off_the_event_loop(set_user_id: str) -> None:
-    # On the event loop once the listings are in, the usage reads would hold back the
-    # backlogs' DB reads past the deadline.
+    # On the event loop, the usage reads would hold the call for 2s, past the outer bound.
     def usage_by_issue(_user_id: str, _repo: str, by: str = "kind") -> dict:
-        time.sleep(0.15)
+        time.sleep(0.5)
         return {}
 
-    def list_backlog(_user_id: str, _repo: str) -> list[dict[str, Any]]:
-        time.sleep(0.5)
-        return []
-
     with (
-        _two_repos(delays={"owner/a": 0.4, "owner/b": 0.4}),
+        _two_repos(),
         patch("db.usage_by_issue", side_effect=usage_by_issue),
-        patch("db.list_backlog", side_effect=list_backlog),
-        patch("tools.sprints._SPRINT_SECONDS", 0.9),
+        patch("tools.sprints._SPRINT_SECONDS", 0.3),
     ):
-        result = await read_sprint()
+        result = await asyncio.wait_for(read_sprint(), 1)
 
-    assert result["unreadable"] == []
+    assert result["unreadable"] == ["owner/a", "owner/b"]
 
 
 async def test_read_sprint_names_every_repo_when_the_usage_history_cannot_be_read(
