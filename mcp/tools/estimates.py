@@ -75,11 +75,25 @@ def past_issues(
     ]
 
 
+def _usage_by_repo(
+    user_id: str, repo_names: list[str]
+) -> dict[str, tuple[dict[int, dict[str, int]], dict[int, dict[str, int]]]]:
+    """Each repository's usage by issue, by kind and by model, read off the event loop by
+    ``factory_history``."""
+    return {
+        repo_name: (
+            db.usage_by_issue(user_id, repo_name),
+            db.usage_by_issue(user_id, repo_name, by="model"),
+        )
+        for repo_name in repo_names
+    }
+
+
 async def factory_history(
     user_id: str, deadline: float | None = None
 ) -> tuple[list[PastIssue], list[str]]:
     """Return the past issues of every registered repository, and the repositories whose
-    issues could not be listed, or not by the event loop time *deadline*."""
+    issues or usage could not be read, or not by the event loop time *deadline*."""
     sizes = db.sizes_by_issue(user_id)
     repo_names = [row["repo_name"] for row in db.list_repos(user_id)]
 
@@ -91,19 +105,33 @@ async def factory_history(
             logger.warning("could not list the issues of %s to price a point", repo)
             return None
 
-    listings = await asyncio.gather(*(listing(normalize_repo(name)) for name in repo_names))
+    async def usage_in_time() -> (
+        dict[str, tuple[dict[int, dict[str, int]], dict[int, dict[str, int]]]] | None
+    ):
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await asyncio.to_thread(_usage_by_repo, user_id, repo_names)
+        except Exception:
+            if deadline is None:
+                raise
+            logger.warning("could not read the usage history to price a point", exc_info=True)
+            return None
+
+    listings, usage = await asyncio.gather(
+        asyncio.gather(*(listing(normalize_repo(name)) for name in repo_names)),
+        usage_in_time(),
+    )
     past: list[PastIssue] = []
     unreadable: list[str] = []
     for repo_name, issues in zip(repo_names, listings, strict=True):
         repo = normalize_repo(repo_name)
-        if issues is None:
+        if issues is None or usage is None:
             unreadable.append(repo)
             continue
         past += past_issues(
             repo,
             issues,
-            db.usage_by_issue(user_id, repo_name),
-            db.usage_by_issue(user_id, repo_name, by="model"),
+            *usage[repo_name],
             {issue: size for (name, issue), size in sizes.items() if name == repo_name},
         )
     return past, unreadable

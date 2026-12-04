@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -540,6 +541,51 @@ async def test_read_sprint_reads_the_repos_at_once(set_user_id: str) -> None:
         result = await read_sprint()
 
     assert result["unreadable"] == []
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
+
+
+async def test_read_sprint_reads_the_backlog_records_off_the_event_loop(set_user_id: str) -> None:
+    # One after another, the two backlogs' DB reads alone outlast the deadline.
+    def list_backlog(_user_id: str, _repo: str) -> list[dict[str, Any]]:
+        time.sleep(0.2)
+        return []
+
+    with (
+        _two_repos(),
+        patch("db.list_backlog", side_effect=list_backlog),
+        patch("tools.sprints._SPRINT_SECONDS", 0.35),
+    ):
+        result = await read_sprint()
+
+    assert result["unreadable"] == []
+
+
+async def test_read_sprint_reads_the_usage_history_off_the_event_loop(set_user_id: str) -> None:
+    # On the event loop, the usage reads would hold the call for 2s, past the outer bound.
+    def usage_by_issue(_user_id: str, _repo: str, by: str = "kind") -> dict:
+        time.sleep(0.5)
+        return {}
+
+    with (
+        _two_repos(),
+        patch("db.usage_by_issue", side_effect=usage_by_issue),
+        patch("tools.sprints._SPRINT_SECONDS", 0.3),
+    ):
+        result = await asyncio.wait_for(read_sprint(), 1)
+
+    assert result["unreadable"] == ["owner/a", "owner/b"]
+
+
+async def test_read_sprint_names_every_repo_when_the_usage_history_cannot_be_read(
+    set_user_id: str,
+) -> None:
+    with (
+        _two_repos(),
+        patch("db.usage_by_issue", side_effect=RuntimeError("gone")),
+    ):
+        result = await read_sprint()
+
+    assert result["unreadable"] == ["owner/a", "owner/b"]
     assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
 
 

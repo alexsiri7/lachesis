@@ -244,6 +244,24 @@ async def test_estimate_issue_leaves_out_a_repo_whose_issues_cannot_be_listed(
     assert result["estimate_tokens"] is None
 
 
+async def test_estimate_issue_keeps_the_stored_estimate_when_the_usage_history_cannot_be_read(
+    set_user_id: str, registered: None
+) -> None:
+    with (
+        patch(
+            "tools.estimates.github.list_all_issues",
+            AsyncMock(return_value=[_issue(230, state="open")]),
+        ),
+        patch("tools.estimates.db.usage_by_issue", side_effect=RuntimeError("db blip")),
+        patch("tools.estimates.db.set_estimate") as set_estimate,
+        patch("tools.estimates.db.sizes_by_issue", return_value={}),
+        pytest.raises(RuntimeError, match="db blip"),
+    ):
+        await estimate_issue("lachesis", 230, "tests")
+
+    set_estimate.assert_not_called()
+
+
 async def test_an_issue_naming_several_capabilities_is_estimated_in_none_of_them(
     set_user_id: str, registered: None
 ) -> None:

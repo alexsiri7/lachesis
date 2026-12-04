@@ -380,7 +380,8 @@ async def _read_sprint() -> dict[str, Any]:
 
     repos = [normalize_repo(row["repo_name"]) for row in db.list_repos(user_id)]
     runs = db.list_runs(user_id)
-    deadline = asyncio.get_running_loop().time() + _SPRINT_SECONDS
+    started = asyncio.get_running_loop().time()
+    deadline = started + _SPRINT_SECONDS
     limit = asyncio.Semaphore(_SPRINT_CONCURRENCY)
 
     async def backlog(repo: str) -> list[dict[str, Any]] | None:
@@ -388,8 +389,13 @@ async def _read_sprint() -> dict[str, Any]:
             # Outside the semaphore, so a repo still waiting for a slot is cut too.
             async with asyncio.timeout_at(deadline), limit:
                 return await _backlog_order(repo, user_id, now)
-        except Exception:
-            logger.warning("read_sprint: could not read the backlog of %s", repo)
+        except Exception as exc:
+            logger.warning(
+                "read_sprint: could not read the backlog of %s after %.1fs error=%r",
+                repo,
+                asyncio.get_running_loop().time() - started,
+                exc,
+            )
             return None
 
     async def audits_in_time() -> dict[str, Any]:
@@ -397,7 +403,11 @@ async def _read_sprint() -> dict[str, Any]:
             async with asyncio.timeout_at(deadline):
                 return await audit_history(user_id)
         except Exception as exc:
-            logger.warning("read_sprint: could not read the audit history error=%r", exc)
+            logger.warning(
+                "read_sprint: could not read the audit history after %.1fs error=%r",
+                asyncio.get_running_loop().time() - started,
+                exc,
+            )
             return {"due": [], "unreadable": repos}
 
     # Repositories are read concurrently and against one deadline: what is not read by then

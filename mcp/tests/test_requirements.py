@@ -5683,6 +5683,40 @@ async def test_get_dashboard_frees_a_repos_slot_once_it_is_listed(
     assert summary["incomplete_repos"] == ["owner/a"]
 
 
+async def test_get_dashboard_frees_a_repos_slot_before_its_landing_notifications(
+    set_db_user_id: None,
+) -> None:
+    """A repo still announcing what landed never keeps another from being listed."""
+
+    async def notify_landed(repo: str, candidates: list) -> None:
+        if repo == "owner/a":
+            await asyncio.Event().wait()
+
+    with (
+        patch("tools.requirements._DASHBOARD_CONCURRENCY", 1),
+        patch("tools.requirements._DASHBOARD_SECONDS", 0.2),
+        patch(
+            "tools.requirements.db.list_repos",
+            return_value=[{"repo_name": "owner/a"}, {"repo_name": "owner/b"}],
+        ),
+        patch("tools.requirements.github.list_files", AsyncMock(return_value=_LIST_RESP)),
+        patch("tools.requirements.github.get_file", AsyncMock(return_value=(_SAMPLE_MD, "sha"))),
+        patch("tools.requirements.github.list_lachesis_prs", AsyncMock(return_value=[])),
+        patch("tools.requirements.landing.notify_landed", side_effect=notify_landed),
+        patch("tools.requirements._read_dashboard_spec_changes", AsyncMock()),
+        patch(
+            "tools.requirements.waiting_on_author",
+            AsyncMock(return_value=MagicMock(issues=[], unreadable=[])),
+        ),
+    ):
+        result = await get_dashboard()
+
+    summary = result["summary"]
+    assert [repo["repo"] for repo in result["repos"]] == ["owner/a", "owner/b"]
+    assert summary["failed_repos"] == []
+    assert summary["incomplete_repos"] == ["owner/a"]
+
+
 async def test_get_dashboard_lists_each_repo_once(set_db_user_id: None) -> None:
     """The audit history and the spec changes share one listing of a repository."""
     from tools import requirements as req_tools
