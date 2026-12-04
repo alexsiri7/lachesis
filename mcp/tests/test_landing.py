@@ -7,6 +7,7 @@ them, run for both kinds of unit of work; see
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -250,6 +251,26 @@ async def test_unreadable_deployment_takes_no_claim(set_user_id: str, configured
 
     configured["sent"].assert_not_awaited()
     claim.assert_not_called()
+
+
+async def test_deployment_verdicts_are_read_together(set_user_id: str, configured: dict) -> None:
+    """One landing's deployment read never waits on another's; announcements keep order."""
+    configured["signal"].return_value = "deployment"
+    both_reading = asyncio.Barrier(2)
+
+    async def deployment(repo: str, commit: str) -> dict[str, Any]:
+        async with asyncio.timeout(1):
+            await both_reading.wait()
+        return {"state": "success", "url": f"https://example/{commit}"}
+
+    with patch("landing.github.get_production_deployment", side_effect=deployment):
+        await landing.notify_landed(
+            "owner/repo",
+            [_candidate("026", landed_commit="abc"), _candidate("027", landed_commit="def")],
+        )
+
+    sent = configured["sent"].await_args_list
+    assert [call.kwargs["requirement_id"] for call in sent] == ["026", "027"]
 
 
 async def test_deployment_signal_without_a_merge_commit_announces_the_merge(

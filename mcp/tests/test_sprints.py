@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -541,6 +542,22 @@ async def test_read_sprint_reads_the_repos_at_once(set_user_id: str) -> None:
 
     assert result["unreadable"] == []
     assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
+
+
+async def test_read_sprint_reads_the_backlog_records_off_the_event_loop(set_user_id: str) -> None:
+    # One after another, the two backlogs' DB reads alone outlast the deadline.
+    def list_backlog(_user_id: str, _repo: str) -> list[dict[str, Any]]:
+        time.sleep(0.2)
+        return []
+
+    with (
+        _two_repos(),
+        patch("db.list_backlog", side_effect=list_backlog),
+        patch("tools.sprints._SPRINT_SECONDS", 0.35),
+    ):
+        result = await read_sprint()
+
+    assert result["unreadable"] == []
 
 
 async def test_read_sprint_names_a_repo_it_did_not_read_in_time(set_user_id: str) -> None:

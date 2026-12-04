@@ -13,6 +13,7 @@ asked for must not fail because a notification could not be worked out.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Sequence
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 Verdict = Literal["merged", "deployed", "failed"]
 
 _SUMMARY_MAX_CHARS = 200
+# Deployment reads one landing check makes at once.
+_VERDICTS_IN_FLIGHT = 8
 _EMPHASIS = re.compile(r"[*_]+")
 _BOLD_ONLY = re.compile(r"^\*\*[^*]+\*\*$")
 _FIRST_SENTENCE = re.compile(r".+?[.!?](?=\s|$)")
@@ -257,13 +260,17 @@ def _message(repo: str, candidate: Landable, state: Verdict, url: str | None) ->
 
 
 async def notify_landed(repo: str, candidates: Sequence[Landable]) -> None:
-    """Announce every candidate that has just landed. Never raises."""
+    """Announce every candidate that has just landed. Never raises.
+
+    The verdicts are read together; the announcements are sent one at a time, in
+    candidate order.
+    """
     try:
         user_id = current_db_user_id.get()
         if not user_id:
             return
 
-        config = db.get_ntfy_config(user_id)
+        config = await asyncio.to_thread(db.get_ntfy_config, user_id)
         if config is None or not config["topic"]:
             return
         epoch = _as_datetime(config.get("created_at"))
@@ -279,14 +286,20 @@ async def notify_landed(repo: str, candidates: Sequence[Landable]) -> None:
         if not landed:
             return
 
-        already = db.notified_requirement_ids(user_id, repo)
+        already = await asyncio.to_thread(db.notified_requirement_ids, user_id, repo)
         landed = [c for c in landed if c.key not in already]
         if not landed:
             return
 
-        signal = db.get_landing_signal(user_id, repo)
-        for candidate in landed:
-            verdict = await _verdict(repo, signal, candidate)
+        signal = await asyncio.to_thread(db.get_landing_signal, user_id, repo)
+        limit = asyncio.Semaphore(_VERDICTS_IN_FLIGHT)
+
+        async def decide(candidate: Landable) -> tuple[Verdict, str | None] | None:
+            async with limit:
+                return await _verdict(repo, signal, candidate)
+
+        verdicts = await asyncio.gather(*(decide(candidate) for candidate in landed))
+        for candidate, verdict in zip(landed, verdicts, strict=True):
             if verdict is None:
                 continue
             state, url = verdict

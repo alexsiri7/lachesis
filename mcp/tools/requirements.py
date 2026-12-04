@@ -1491,6 +1491,19 @@ async def _recent_author_requests(repo: str, spec_changes: set[int], now: dateti
     return {number for number, yes in zip(numbers, recent, strict=True) if yes}
 
 
+def _backlog_records(
+    user_id: str, repo: str
+) -> tuple[
+    dict[int, dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None
+]:
+    """The backlog's DB records for *repo*, read together off the event loop by
+    ``_backlog_order``."""
+    rows = {row["issue_number"]: row for row in db.list_backlog(user_id, repo)}
+    milestones = [m for m in db.list_milestones(user_id, repo) if m["dropped_at"] is None]
+    focuses = [focus for focus in db.list_focus(user_id) if focus["repo_name"] == repo]
+    return rows, milestones, focuses, db.get_fuel(user_id)
+
+
 async def _backlog_order(
     repo: str, user_id: str, now: datetime, *, blocked: bool = False
 ) -> list[dict[str, Any]]:
@@ -1513,11 +1526,9 @@ async def _backlog_order(
     # milestones imports this module, so it cannot be imported at the top.
     from .milestones import _is_started
 
-    open_issues = await github.list_open_issues(repo)
-    rows = {row["issue_number"]: row for row in db.list_backlog(user_id, repo)}
-    milestones = [m for m in db.list_milestones(user_id, repo) if m["dropped_at"] is None]
-    focuses = [focus for focus in db.list_focus(user_id) if focus["repo_name"] == repo]
-    fuel = db.get_fuel(user_id)
+    open_issues, (rows, milestones, focuses, fuel) = await asyncio.gather(
+        github.list_open_issues(repo), asyncio.to_thread(_backlog_records, user_id, repo)
+    )
 
     repo_focused = any(focus["milestone_id"] is None for focus in focuses)
     focused_ids = {focus["milestone_id"] for focus in focuses}
@@ -2018,6 +2029,9 @@ class _DashboardRepo:
         self.faults: list[dict[str, Any]] = []
         self.incomplete = False
         self.failure: dict[str, Any] | None = None
+        self.landing: list[landing.Candidate] = []
+        # Where the read is, for the log line when the deadline cuts it.
+        self.phase = "waiting for a slot"
 
 
 async def _read_dashboard_repo(
@@ -2089,18 +2103,28 @@ async def _read_dashboard_repo(
         listed = True
         read.candidates.extend(repo_candidates)
         read.faults = _merge_faults(repo_name, lachesis_prs)
-        # After the append, so a raise here could not cost the repo its listing
-        # under this except's misleading log line. A status filter narrows the
-        # candidates, which loses nothing: an unconsidered requirement is never
-        # claimed, so a later unfiltered read still announces it. Shielded, so the
-        # call's deadline cannot drop a notification claimed but not yet sent.
-        await asyncio.shield(landing.notify_landed(repo_name, landing_candidates))
+        read.landing = landing_candidates
     except Exception as exc:
         logger.warning(
             "get_dashboard: failed to fetch requirements from %s error=%r", repo_name, exc
         )
         if not listed:
             read.failure = {"repo": repo_name, "cause": github.failure_from_exception(exc)}
+
+
+async def _announce_dashboard_landings(read: _DashboardRepo) -> None:
+    """Announce the requirements *read* found landed, without ever costing it its listing.
+
+    A status filter narrows the candidates, which loses nothing: an unconsidered
+    requirement is never claimed, so a later unfiltered read still announces it.
+    Shielded, so the call's deadline cannot drop a notification claimed but not yet sent.
+    """
+    try:
+        await asyncio.shield(landing.notify_landed(read.repo, read.landing))
+    except Exception as exc:
+        logger.warning(
+            "get_dashboard: could not announce the landings of %s error=%r", read.repo, exc
+        )
 
 
 async def _read_dashboard_spec_changes(
@@ -2278,12 +2302,14 @@ async def get_dashboard(
     from .audits import audit_history
     from .questions import settle_open_questions
 
-    deadline = asyncio.get_running_loop().time() + _DASHBOARD_SECONDS
+    started = asyncio.get_running_loop().time()
+    deadline = started + _DASHBOARD_SECONDS
     try:
         async with asyncio.timeout_at(deadline):
             await settle_open_questions(user_id)
     except TimeoutError:
         logger.warning("get_dashboard: the open questions were not settled in time")
+    settled = asyncio.get_running_loop().time() - started
 
     repos = db.list_repos(user_id)
     registered = [normalize_repo(repo_row["repo_name"]) for repo_row in repos]
@@ -2293,15 +2319,28 @@ async def get_dashboard(
         read = _DashboardRepo(repo_name)
         try:
             # Outside the semaphore, so a repo still waiting for a slot is cut too. The
-            # slot bounds the listing's file reads; it is freed before the spec changes,
-            # so a repo reading them never keeps another from being listed.
+            # slot bounds the listing's file reads; it is freed before the landing
+            # notifications and the spec changes, so a repo doing either never keeps
+            # another from being listed.
             async with asyncio.timeout_at(deadline):
                 async with limit:
+                    read.phase = "listing"
                     await _read_dashboard_repo(read, status, include_inactive)
                 if read.entry is not None:
+                    if read.landing:
+                        read.phase = "landing"
+                        await _announce_dashboard_landings(read)
+                    read.phase = "spec changes"
                     await _read_dashboard_spec_changes(read, read.entry, status, include_inactive)
         except TimeoutError:
-            logger.warning("get_dashboard: %s was not read in time", repo_name)
+            logger.warning(
+                "get_dashboard: %s was not read in time: cut while %s; "
+                "settling the open questions took %.1fs of the %ss",
+                repo_name,
+                read.phase,
+                settled,
+                _DASHBOARD_SECONDS,
+            )
             if read.entry is None:
                 read.failure = {"repo": repo_name, "cause": "deadline"}
             else:

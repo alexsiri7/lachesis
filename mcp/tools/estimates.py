@@ -75,6 +75,20 @@ def past_issues(
     ]
 
 
+def _usage_by_repo(
+    user_id: str, repo_names: list[str]
+) -> dict[str, tuple[dict[int, dict[str, int]], dict[int, dict[str, int]]]]:
+    """Each repository's usage by issue, by kind and by model, read off the event loop by
+    ``factory_history``."""
+    return {
+        repo_name: (
+            db.usage_by_issue(user_id, repo_name),
+            db.usage_by_issue(user_id, repo_name, by="model"),
+        )
+        for repo_name in repo_names
+    }
+
+
 async def factory_history(
     user_id: str, deadline: float | None = None
 ) -> tuple[list[PastIssue], list[str]]:
@@ -91,7 +105,10 @@ async def factory_history(
             logger.warning("could not list the issues of %s to price a point", repo)
             return None
 
-    listings = await asyncio.gather(*(listing(normalize_repo(name)) for name in repo_names))
+    listings, usage = await asyncio.gather(
+        asyncio.gather(*(listing(normalize_repo(name)) for name in repo_names)),
+        asyncio.to_thread(_usage_by_repo, user_id, repo_names),
+    )
     past: list[PastIssue] = []
     unreadable: list[str] = []
     for repo_name, issues in zip(repo_names, listings, strict=True):
@@ -102,8 +119,7 @@ async def factory_history(
         past += past_issues(
             repo,
             issues,
-            db.usage_by_issue(user_id, repo_name),
-            db.usage_by_issue(user_id, repo_name, by="model"),
+            *usage[repo_name],
             {issue: size for (name, issue), size in sizes.items() if name == repo_name},
         )
     return past, unreadable
