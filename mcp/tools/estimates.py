@@ -108,12 +108,12 @@ async def factory_history(
     async def usage_in_time() -> (
         dict[str, tuple[dict[int, dict[str, int]], dict[int, dict[str, int]]]] | None
     ):
-        if deadline is None:
-            return await asyncio.to_thread(_usage_by_repo, user_id, repo_names)
         try:
             async with asyncio.timeout_at(deadline):
                 return await asyncio.to_thread(_usage_by_repo, user_id, repo_names)
         except Exception:
+            if deadline is None:
+                raise
             logger.warning("could not read the usage history to price a point", exc_info=True)
             return None
 
