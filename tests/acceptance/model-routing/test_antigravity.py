@@ -180,3 +180,53 @@ async def test_no_antigravity_registered_routes_as_before(lachesis: Lachesis) ->
 
     assert routed["via"] == "allowance"
     assert routed["model"] == "claude"
+
+
+def _buckets(gemini_weekly: float, gemini_five_hour: float) -> list[dict[str, Any]]:
+    def bucket(group: str, window: str, left: float, hours: int) -> dict[str, Any]:
+        resets_at = (NOW + timedelta(hours=hours)).isoformat()
+        return {
+            "group": group,
+            "window": window,
+            "remaining_percent": left,
+            "resets_at": resets_at,
+        }
+
+    return [
+        bucket("Gemini Models", "weekly", gemini_weekly, 100),
+        bucket("Gemini Models", "5h", gemini_five_hour, 3),
+        bucket("Claude and GPT models", "weekly", 100, 160),
+        bucket("Claude and GPT models", "5h", 100, 4),
+    ]
+
+
+@scenario("model-routing", "Antigravity quota reported")
+async def test_antigravity_quota_reported(lachesis: Lachesis) -> None:
+    await _factory(lachesis, claude_used_percent=10)
+
+    await _ok(lachesis, "report_antigravity_fuel", {"buckets": _buckets(81, 68)})
+    fuel = await _ok(lachesis, "read_fuel", {})
+
+    [gemini] = [
+        g for g in fuel["antigravity"]["groups"] if g["group"] == "Gemini Models"
+    ]
+    [weekly] = [limit for limit in gemini["limits"] if limit["window"] == "weekly"]
+    assert weekly["remaining_percent"] == 81
+    assert gemini["paused"] is False
+
+
+@scenario("model-routing", "Antigravity paused at its floor")
+async def test_antigravity_paused_at_its_floor(lachesis: Lachesis) -> None:
+    await _factory(lachesis, claude_used_percent=10)
+    lachesis.github.on("GET", f"/repos/{REPO}/issues", json=[])
+    await _ok(
+        lachesis, "register_antigravity_models", {"models": ["gemini-4-neon-high"]}
+    )
+    await _ok(lachesis, "report_antigravity_fuel", {"buckets": _buckets(81, 8)})
+
+    routed = await _ok(lachesis, "route_run", {"kind": "triage", "size": 1})
+
+    assert routed["via"] != "antigravity"
+    [paused] = routed["antigravity_paused"]
+    assert (paused["model"], paused["group"]) == ("gemini-4-neon-high", "Gemini Models")
+    assert paused["until"] == _buckets(81, 8)[1]["resets_at"]

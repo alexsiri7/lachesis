@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
 
 import db
+from settings import settings
 
 from .repos import _require_user_id
 from .requirements import _resolve_repo
@@ -167,6 +168,93 @@ async def report_fuel(
     return _read(user_id)
 
 
+ANTIGRAVITY_WINDOWS = ("weekly", "5h")
+
+
+async def report_antigravity_fuel(buckets: list[dict[str, Any]]) -> dict[str, Any]:
+    """Record the Antigravity plan's quota as ``agy /usage`` last showed it, replacing the
+    previous report: each bucket a model ``group`` (as agy names it, e.g. "Gemini
+    Models"), its ``window`` (``weekly`` or ``5h``), the ``remaining_percent`` of that
+    limit and when it ``resets_at``. Returns fuel as :func:`read_fuel` does."""
+    if not buckets:
+        raise ValueError("buckets must name at least one group's limit")
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for bucket in buckets:
+        group = str(bucket.get("group") or "").strip()
+        if not group or len(group) > 100:
+            raise ValueError(f"group must be 1 to 100 characters, got {group!r}")
+        window = bucket.get("window")
+        if window not in ANTIGRAVITY_WINDOWS:
+            raise ValueError(f"window must be weekly or 5h, got {window!r}")
+        remaining = bucket.get("remaining_percent")
+        if not isinstance(remaining, int | float) or not 0 <= remaining <= 100:
+            raise ValueError(f"remaining_percent must be 0 to 100, got {remaining!r}")
+        resets_at = _parse_time("resets_at", str(bucket.get("resets_at") or ""))
+        rows[(group, window)] = {
+            "group": group,
+            "window": window,
+            "remaining_percent": float(remaining),
+            "resets_at": resets_at,
+        }
+    user_id = _require_user_id()
+    db.set_antigravity_fuel(user_id, list(rows.values()))
+    return _read(user_id)
+
+
+def antigravity_floor(window: str) -> float:
+    """The percent left of a *window*'s limit at or below which a group is paused."""
+    if window == "weekly":
+        return settings.antigravity_weekly_floor_percent
+    return settings.antigravity_five_hour_floor_percent
+
+
+def antigravity_status(rows: list[dict[str, Any]], now: datetime) -> dict[str, Any]:
+    """Return the Antigravity quota from the reported *rows* at *now*: each group with its
+    limits, and ``paused_until`` when a limit not yet reset is at or below its floor. A
+    limit whose reset has passed counts as full again."""
+    groups: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        group = groups.setdefault(
+            row["group"], {"group": row["group"], "limits": [], "paused_until": None}
+        )
+        current = row["resets_at"] > now
+        remaining = row["remaining_percent"] if current else 100.0
+        floor = antigravity_floor(row["window"])
+        group["limits"].append(
+            {
+                "window": row["window"],
+                "remaining_percent": remaining,
+                "floor_percent": floor,
+                "resets_at": row["resets_at"].isoformat(),
+                "current": current,
+            }
+        )
+        if current and remaining <= floor:
+            until = row["resets_at"]
+            if group["paused_until"] is None or until > group["paused_until"]:
+                group["paused_until"] = until
+    for group in groups.values():
+        group["paused"] = group["paused_until"] is not None
+        if group["paused_until"] is not None:
+            group["paused_until"] = group["paused_until"].isoformat()
+    return {
+        "reported": bool(rows),
+        "reported_at": max(row["reported_at"] for row in rows).isoformat() if rows else None,
+        "groups": list(groups.values()),
+    }
+
+
+def antigravity_group(model: str, groups: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The reported group an agy *model* id belongs to: the one whose name holds the id's
+    family, its first part (``gemini-4-neon-high`` in "Gemini Models", ``claude-sonnet-5-5``
+    in "Claude and GPT models"); none when no group names it."""
+    family = model.removeprefix("antigravity/").split("-", 1)[0].lower()
+    for group in groups:
+        if family and family in group["group"].lower().split():
+            return group
+    return None
+
+
 async def report_overflow(spent_usd: float, cap_usd: float) -> dict[str, Any]:
     """Record the money spent through Requesty this sprint and the cap the author set
     there, replacing the previous overflow report. Returns fuel as :func:`read_fuel` does.
@@ -311,6 +399,7 @@ def read(user_id: str, now: datetime) -> dict[str, Any]:
             overflow["spent_usd"] if overflow else None, overflow["cap_usd"] if overflow else None
         ),
         "accounts": accounts_status(user_id, now),
+        "antigravity": antigravity_status(db.list_antigravity_fuel(user_id), now),
     }
 
 

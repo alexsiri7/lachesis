@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     claude_weekly_allowance_tokens: int = 100_000_000
     improvement_share_percent: int = 10
     trial_share_percent: int = 10
+    # The Antigravity plan is the author's own: the factory stops routing to a model group
+    # once its weekly or five-hour limit has this little left, keeping the rest for them.
+    antigravity_weekly_floor_percent: float = 20.0
+    antigravity_five_hour_floor_percent: float = 10.0
 
     sentry_dsn: str = ""
 

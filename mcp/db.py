@@ -17,6 +17,7 @@ Tables (all namespaced lachesis_):
   lachesis_milestones     — milestones and when the author started or dropped them
   lachesis_milestone_spec_changes — the spec changes each milestone groups, one milestone each
   lachesis_antigravity_models — the Google Antigravity (agy) model ids the factory may route to
+  lachesis_antigravity_fuel — the Antigravity plan's quota per model group and window, as last read
   lachesis_accounts       — the Claude accounts the factory may use: share, five-hour
                             pause threshold, and which one is primary
   lachesis_fuel           — the latest allowance status reported for each account
@@ -1452,6 +1453,36 @@ def list_antigravity_models(user_id: str) -> list[str]:
     )
     with _engine().connect() as conn:
         return [row[0] for row in conn.execute(sql, {"user_id": user_id}).all()]
+
+
+def set_antigravity_fuel(user_id: str, buckets: list[dict[str, Any]]) -> None:
+    """Replace the user's Antigravity quota readings with *buckets*: each a ``group``,
+    ``window``, ``remaining_percent`` and ``resets_at``."""
+    with _engine().begin() as conn:
+        conn.execute(
+            text("DELETE FROM lachesis_antigravity_fuel WHERE user_id = :user_id"),
+            {"user_id": user_id},
+        )
+        for bucket in buckets:
+            conn.execute(
+                text(
+                    "INSERT INTO lachesis_antigravity_fuel"
+                    ' (user_id, group_name, "window", remaining_percent, resets_at)'
+                    " VALUES (:user_id, :group, :window, :remaining_percent, :resets_at)"
+                ),
+                {"user_id": user_id, **bucket},
+            )
+
+
+def list_antigravity_fuel(user_id: str) -> list[dict[str, Any]]:
+    """Return the user's Antigravity quota readings, by group then window."""
+    sql = text(
+        'SELECT group_name AS "group", "window", remaining_percent, resets_at, reported_at'
+        " FROM lachesis_antigravity_fuel WHERE user_id = :user_id"
+        ' ORDER BY group_name, "window"'
+    )
+    with _engine().connect() as conn:
+        return [dict(row) for row in conn.execute(sql, {"user_id": user_id}).mappings().all()]
 
 
 def list_accounts(user_id: str) -> list[dict[str, Any]]:

@@ -10,7 +10,7 @@ from typing import Any, get_args
 import db
 from settings import settings
 
-from .fuel import read
+from .fuel import antigravity_group, read
 from .repos import _require_user_id
 from .requirements import _resolve_repo
 from .scorecard import TRIAL_KINDS, _kind_score, closed_issues, failed, scorecard
@@ -423,8 +423,14 @@ async def route_run(
         if trial_share(user_id, budget, runs, closed)["left_tokens"] <= 0:
             no_trials = "trials have spent the sprint's trial share"
     fuel = read(user_id, now)
-    antigravity = [ANTIGRAVITY_PREFIX + model for model in db.list_antigravity_models(user_id)]
-    return route(
+    antigravity, paused = [], []
+    for model in db.list_antigravity_models(user_id):
+        group = antigravity_group(model, fuel["antigravity"]["groups"])
+        if group is not None and group["paused"]:
+            paused.append({"model": model, "group": group["group"], "until": group["paused_until"]})
+        else:
+            antigravity.append(ANTIGRAVITY_PREFIX + model)
+    routed = route(
         kind,
         runs,
         closed,
@@ -437,6 +443,9 @@ async def route_run(
         antigravity,
         agy_no_trials,
     )
+    if paused:
+        routed["antigravity_paused"] = paused
+    return routed
 
 
 async def register_antigravity_models(models: list[str]) -> dict[str, Any]:

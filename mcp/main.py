@@ -568,10 +568,27 @@ mcp.tool(
         "released, and whether only it is left; and the pace — the share of the "
         "allowance outside the reserve that may be used by the end of today, and whether "
         "spending is within it. `current` is false once the reported week has reset, and "
-        "then no pace is given. `reported` is false when no fuel has been reported."
+        "then no pace is given. `reported` is false when no fuel has been reported. "
+        "`antigravity` is the Google Antigravity plan's quota as report_antigravity_fuel "
+        "last gave it: each model `group` with its `limits` (window, `remaining_percent`, "
+        "the `floor_percent` kept for the author, `resets_at`; a limit past its reset counts "
+        "as full) and `paused` with `paused_until` while a limit is at or below its floor."
     ),
     annotations=ToolAnnotations(readOnlyHint=True),
 )(fuel_tools.read_fuel)
+
+mcp.tool(
+    description=(
+        "Record the Google Antigravity plan's quota as `agy /usage` shows it, replacing the "
+        "previous report: `buckets`, each a model `group` as agy names it (such as "
+        '"Gemini Models"), its `window` (`weekly` or `5h`), the `remaining_percent` of '
+        "that limit and when it `resets_at` (ISO-8601 with a timezone). A group whose "
+        "weekly limit is at or below ANTIGRAVITY_WEEKLY_FLOOR_PERCENT (20 by default) or "
+        "five-hour limit at or below ANTIGRAVITY_FIVE_HOUR_FLOOR_PERCENT (10) is paused "
+        "until that limit resets: route_run routes none of its models. Returns fuel as "
+        "read_fuel does."
+    ),
+)(fuel_tools.report_antigravity_fuel)
 
 mcp.tool(
     description=(
@@ -719,7 +736,9 @@ mcp.tool(
         "candidates priced like Claude, a new one trialling the trial kinds: a trial on "
         "one is routed first, `via` `antigravity`, and a trusted one runs only the work no "
         "Claude account can take now (none with allowance the run may use, or all ahead of "
-        "their pace), before overflow; `model` is then the agy model id. Derived on every "
+        "their pace), before overflow; `model` is then the agy model id. A registered "
+        "Antigravity model whose quota group read_fuel shows `paused` is not a candidate, "
+        "and `antigravity_paused` lists it with its group and until when. Derived on every "
         "read."
     ),
     annotations=ToolAnnotations(readOnlyHint=True),
