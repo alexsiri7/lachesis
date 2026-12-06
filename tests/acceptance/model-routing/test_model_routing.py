@@ -20,7 +20,9 @@ async def _accounts_reporting(
     lachesis: Lachesis, *, factory: float, main: float, **main_extra: Any
 ) -> None:
     await _ok(
-        lachesis, "register_account", {"name": "factory", "share_percent": 100, "primary": True}
+        lachesis,
+        "register_account",
+        {"name": "factory", "share_percent": 100, "primary": True},
     )
     await _ok(
         lachesis,

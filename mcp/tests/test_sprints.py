@@ -694,10 +694,10 @@ _TRIAL_BUDGET = {
 
 
 def test_trial_spend_counts_only_this_sprints_trial_runs() -> None:
-    """Haiku's first five runs were trials this sprint, their 5M of the 86M its runs reported;
-    Sonnet's trial ran in an earlier sprint and counts for nothing."""
-    earlier = _ledger_run(1, "claude-sonnet", 500_000_000)
-    in_sprint = [_ledger_run(n, "claude-haiku", 1_000_000) for n in range(2, 8)]
+    """DeepSeek's first five runs were trials this sprint, their 5M of the 86M its runs reported;
+    Qwen's trial ran in an earlier sprint and counts for nothing."""
+    earlier = _ledger_run(1, "qwen/qwen-coder", 500_000_000)
+    in_sprint = [_ledger_run(n, "deepseek/deepseek-chat", 1_000_000) for n in range(2, 8)]
     in_sprint.append(_ledger_run(8, "claude", 80_000_000))
     closed = {"owner/repo": set(range(1, 9))}
 
@@ -714,7 +714,7 @@ def test_trial_spend_counts_only_this_sprints_trial_runs() -> None:
 def test_trial_spend_is_never_more_than_the_sprints_spending() -> None:
     """The sprint of #447: trial runs reported 220M of the 300M tokens its runs reported where
     it spent 31M, so the trials count 220/300 of the 31M."""
-    in_sprint = [_ledger_run(n, "claude-haiku", 44_000_000) for n in range(1, 6)]
+    in_sprint = [_ledger_run(n, "deepseek/deepseek-chat", 44_000_000) for n in range(1, 6)]
     in_sprint.append(_ledger_run(6, "claude", 80_000_000))
 
     with patch("db.list_runs", return_value=in_sprint):
@@ -725,7 +725,7 @@ def test_trial_spend_is_never_more_than_the_sprints_spending() -> None:
 
 def test_trial_spend_reaches_the_sprints_spending_when_every_run_was_a_trial() -> None:
     """Every run reported 220M where the sprint spent 31M: the trials spent all of it."""
-    in_sprint = [_ledger_run(n, "claude-haiku", 44_000_000) for n in range(1, 6)]
+    in_sprint = [_ledger_run(n, "deepseek/deepseek-chat", 44_000_000) for n in range(1, 6)]
 
     with patch("db.list_runs", return_value=in_sprint):
         share = trial_share("uid", _TRIAL_BUDGET, in_sprint, {"owner/repo": set(range(1, 6))})
@@ -734,7 +734,10 @@ def test_trial_spend_reaches_the_sprints_spending_when_every_run_was_a_trial() -
 
 
 def test_trial_spend_is_the_trial_runs_tokens_when_runs_reported_less_than_was_spent() -> None:
-    in_sprint = [_ledger_run(1, "claude-haiku", 1_000_000), _ledger_run(2, "claude", 1_000_000)]
+    in_sprint = [
+        _ledger_run(1, "deepseek/deepseek-chat", 1_000_000),
+        _ledger_run(2, "claude", 1_000_000),
+    ]
 
     with patch("db.list_runs", return_value=in_sprint):
         share = trial_share("uid", _TRIAL_BUDGET, in_sprint, {"owner/repo": {1, 2}})
@@ -1231,8 +1234,8 @@ async def test_read_sprint_counts_only_the_trial_runs_share_of_the_sprints_spend
     now = datetime.now(UTC)
     runs = [
         {**_ledger_run(1, "claude", 200), "repo_name": "owner/a"},
-        {**_ledger_run(2, "claude-haiku", 100), "repo_name": "owner/a"},
-        {**_ledger_run(3, "claude-haiku", 100), "repo_name": "owner/a"},
+        {**_ledger_run(2, "deepseek/deepseek-chat", 100), "repo_name": "owner/a"},
+        {**_ledger_run(3, "deepseek/deepseek-chat", 100), "repo_name": "owner/a"},
     ]
     with (
         _two_repos(),

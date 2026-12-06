@@ -75,12 +75,17 @@ New models SHALL trial on triage and summarising before any other kind, SHALL tr
 
 ### Requirement: Trials are budgeted
 
-Each sprint SHALL set aside a trial share of its budget, 10 percent unless the author sets another, for runs by models not yet trusted for the kind and size they run. Trials SHALL be planned like any other work and SHALL NOT exceed the trial share. A trial that fails SHALL be redone by a trusted model within the same sprint.
+Each sprint SHALL set aside a trial share of its budget, 10 percent unless the author sets another, for runs by models not yet trusted for the kind and size they run. Trials SHALL be planned like any other work and SHALL NOT exceed the trial share. A trial that fails SHALL be redone by a trusted model within the same sprint. A run by a Claude model SHALL NOT count against the trial share: the factory runs its workflows' own Claude models on the allowance, so those runs are the allowance's work, whatever model id they report. A run on Google Antigravity SHALL NOT count against it either, as it spends the author's Antigravity plan, not the sprint's budget.
 
 #### Scenario: Trial share respected
 - GIVEN a sprint budget of 100 units with the default trial share
 - WHEN the sprint is planned
 - THEN no more than 10 units go to trial runs
+
+#### Scenario: Claude runs are not trials
+- GIVEN a sprint whose only runs are by Claude models, reported as concrete ids such as claude-sonnet-5
+- WHEN its trial spend is read
+- THEN it is zero
 
 #### Scenario: Failed trial redone
 - GIVEN a trial implementation run by Haiku that needed rework
@@ -89,10 +94,15 @@ Each sprint SHALL set aside a trial share of its budget, 10 percent unless the a
 
 ### Requirement: Antigravity takes trials and the work Claude cannot
 
-The author SHALL be able to register Google Antigravity models the factory may route work to. A registered Antigravity model SHALL trial like any new model, within the trial share, and SHALL otherwise run only work no Claude account can take now, ahead of Requesty overflow. While a Claude account has allowance the run may use, Claude SHALL keep the work it is trusted for.
+The author SHALL be able to register Google Antigravity models the factory may route work to. A registered Antigravity model SHALL trial like any new model, outside the trial share: a spent trial share SHALL NOT stop its trials, while a failed trial on the issue SHALL. It SHALL otherwise run only work no Claude account can take now, ahead of Requesty overflow. While a Claude account has allowance the run may use, Claude SHALL keep the work it is trusted for.
 
 #### Scenario: Antigravity model trialled
 - GIVEN an Antigravity model registered with no runs yet
+- WHEN a 1-point triage run is routed
+- THEN the Antigravity model runs it on trial
+
+#### Scenario: Antigravity trials outside the trial share
+- GIVEN an Antigravity model registered with no runs yet and a sprint whose trial share is spent
 - WHEN a 1-point triage run is routed
 - THEN the Antigravity model runs it on trial
 

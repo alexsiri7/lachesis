@@ -387,6 +387,35 @@ def test_trial_tokens_count_only_the_given_runs_that_were_trials() -> None:
     assert trial_tokens(runs, closed, {5, 6, 7}) == 110
 
 
+def test_trial_tokens_never_count_claude_or_antigravity_runs() -> None:
+    """Claude runs report concrete ids for the allowance's ordinary work, and Antigravity
+    runs use the author's Antigravity plan: neither spends the sprint's trial share."""
+    runs = [
+        _run(1, "implementation", "claude-sonnet-5", size=3),
+        _run(2, "audit", "claude-opus-5-5[1m]"),
+        _run(3, "triage", "claude-haiku-4-5-20251001", size=5),
+        _run(4, "triage", "antigravity/gemini-4-neon-high", size=1),
+        _run(5, "triage", _DEEPSEEK, size=1, cost_usd=_CHEAP),
+    ]
+
+    assert trial_tokens(runs, {_REPO: set()}, {1, 2, 3, 4, 5}) == 110
+
+
+def test_an_antigravity_trial_runs_when_only_the_trial_share_is_spent() -> None:
+    """An Antigravity trial does not spend the trial share, so a spent share does not stop
+    it; a reason that applies to it too (a failed trial on the issue) still does."""
+    agy = "antigravity/gemini-4-neon-high"
+    args = ("triage", [], _CLOSED, _fuel(), _CLAUDE_PRICE, False)
+    spent = "trials have spent the sprint's trial share"
+
+    free = route(*args, size=1, no_trials=spent, antigravity=[agy], agy_no_trials=None)
+    held = route(*args, size=1, no_trials=spent, antigravity=[agy])
+
+    assert (free["via"], free["model"], free["trial"]) == ("antigravity", agy.split("/")[1], True)
+    assert spent not in free["reason"]
+    assert (held["via"], held["model"]) == ("allowance", "claude")
+
+
 def test_prices_are_reported_cost_over_total_tokens_per_million() -> None:
     runs = [
         _run(1, cost_usd=0.002, tokens_in=1500, tokens_out=500),
@@ -432,11 +461,12 @@ async def test_route_run_routes_from_the_users_runs_issues_and_fuel(set_user_id:
 async def test_route_run_offers_no_trial_once_the_sprints_trials_spent_their_share(
     set_user_id: str, allowance_tokens: int, trial: bool
 ) -> None:
-    """Scenario: Trial share respected — Haiku's first five runs, 550 tokens, were trials
-    this sprint, half of the allowance spent: a share of 90 tokens is spent, one of 90,000
-    is not."""
+    """Scenario: Trial share respected — DeepSeek's five trial runs this sprint, 550 of the
+    1,100 tokens reported, half of the allowance spent: a share of 90 tokens is spent, one
+    of 90,000 is not. Haiku's own runs are the allowance's work and never count."""
     haiku = "claude-haiku"
     runs = _sized(haiku, "tests", 1, 1)
+    runs += [_run(issue, "triage", _DEEPSEEK, size=1, cost_usd=_CHEAP) for issue in range(6, 11)]
     issues = [{"number": n, "state": "closed", "is_pull_request": False} for n in range(1, 6)]
     row = {
         "weekly_used_percent": 50.0,

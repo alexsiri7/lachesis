@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from types import EllipsisType
 from typing import Any, get_args
 
 import db
@@ -143,11 +144,21 @@ def ran_on_trial(runs: list[dict[str, Any]], index: int, closed: dict[str, set[i
 
 
 def trial_tokens(runs: list[dict[str, Any]], closed: dict[str, set[int]], ids: set[int]) -> int:
-    """Return the tokens of the runs among *runs* whose id is in *ids* that were trials."""
+    """Return the tokens of the runs among *runs* whose id is in *ids* that were trials
+    the trial share pays for.
+
+    A Claude run never counts: the factory takes only the account from a route through the
+    allowance and runs the workflow's own Claude models, so its runs report concrete ids
+    (``claude-sonnet-5``, ``claude-opus-5-5[1m]``) that are the allowance's ordinary work,
+    not trials. An Antigravity run never counts either: it runs on the author's Antigravity
+    plan, not on the sprint's budget."""
     return sum(
         run["tokens_in"] + run["tokens_out"]
         for index, run in enumerate(runs)
-        if run["id"] in ids and ran_on_trial(runs, index, closed)
+        if run["id"] in ids
+        and not is_claude(run["model"])
+        and not is_antigravity(run["model"])
+        and ran_on_trial(runs, index, closed)
     )
 
 
@@ -173,6 +184,7 @@ def options(
     claude_price: float,
     trusted_only: bool = False,
     antigravity: list[str] | None = None,
+    agy_trusted_only: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Return the models a *kind* run of *size* may use, cheapest first.
 
@@ -182,7 +194,8 @@ def options(
     trial kinds, like any new model.
 
     CLAUDE is trusted for every kind and size; any other model must earn trust, or be due
-    a trial, as :func:`_trial` says, and with *trusted_only* must be trusted. An overflow
+    a trial, as :func:`_trial` says, and with *trusted_only* must be trusted (an
+    Antigravity model with *agy_trusted_only*, which defaults to *trusted_only*). An overflow
     model also needs an observed price; Claude models are priced at *claude_price*. The
     cost of a model is its tokens per point delivered on *kind* at its price, when every
     model has delivered points of *kind*, else its price per token. On a tie a trial goes
@@ -201,12 +214,14 @@ def options(
         trial = _trial(score, size)
         if trial is False or (trial and not trusted_only):
             found.append(_option(model, trial, score, known.get(model, claude_price)))
+    if agy_trusted_only is None:
+        agy_trusted_only = trusted_only
     for model in antigravity or []:
         score = scores.get(model)
         if score is None:
             score = {**_kind_score([], closed), "may_trial": kind in TRIAL_KINDS}
         trial = _trial(score, size)
-        if trial is False or (trial and not trusted_only):
+        if trial is False or (trial and not agy_trusted_only):
             found.append(_option(model, trial, score, claude_price))
     by_point = all(option["usd_per_point"] is not None for option in found)
     return sorted(
@@ -245,11 +260,14 @@ def route(
     size: int | None = None,
     no_trials: str | None = None,
     antigravity: list[str] | None = None,
+    agy_no_trials: str | None | EllipsisType = ...,
 ) -> dict[str, Any]:
     """Choose the model for a *kind* run of *size* from its :func:`options`: the cheapest
     overflow model when it costs less than every Claude model and overflow is available,
     else the cheapest Claude model on the allowance, else the cheapest overflow model,
-    else none. With *no_trials*, the reason no trial may run, only trusted models do.
+    else none. With *no_trials*, the reason no trial may run, only trusted models do; an
+    Antigravity model follows *agy_no_trials* instead when it is given (``None``: its
+    trials may run), since its trials do not spend the sprint's trial share.
 
     With registered *accounts*, Claude is available only through an account
     :func:`choose_account` picks, and the choice names it as ``account``.
@@ -259,6 +277,8 @@ def route(
     account has allowance the run may use, or every one is ahead of its pace. Then a
     trusted Antigravity model runs it before Requesty overflow. ``model`` is then the agy
     model id, without the ``antigravity/`` prefix."""
+    if agy_no_trials is ...:
+        agy_no_trials = no_trials
     ranked = options(
         kind,
         size,
@@ -267,6 +287,7 @@ def route(
         claude_price,
         trusted_only=no_trials is not None,
         antigravity=antigravity,
+        agy_trusted_only=agy_no_trials is not None,
     )
     allowance = [option for option in ranked if is_claude(option["model"])]
     agy = [option for option in ranked if is_antigravity(option["model"])]
@@ -284,8 +305,9 @@ def route(
     work = f"{kind} at {size} points" if size is not None else kind
 
     def choose(option: dict[str, Any] | None, via: str | None, reason: str) -> dict[str, Any]:
-        if no_trials is not None:
-            reason = f"{no_trials}, so only a trusted model runs it; {reason}"
+        why_none = agy_no_trials if via == ANTIGRAVITY else no_trials
+        if why_none is not None:
+            reason = f"{why_none}, so only a trusted model runs it; {reason}"
         model = option["model"] if option is not None else None
         if model is not None and via == ANTIGRAVITY:
             model = model.removeprefix(ANTIGRAVITY_PREFIX)
@@ -393,6 +415,9 @@ async def route_run(
         repo = await _resolve_repo(repo, require_registered=True)
         if failed_trial(runs, closed, repo, issue, kind):
             no_trials = f"a trial of {kind} failed on {repo}#{issue}"
+    # Antigravity trials run on the author's Antigravity plan: only a failed trial on
+    # this issue stops them, never the sprint's trial share.
+    agy_no_trials = no_trials
     budget = current_budget(user_id, now)
     if no_trials is None and budget is not None:
         if trial_share(user_id, budget, runs, closed)["left_tokens"] <= 0:
@@ -410,6 +435,7 @@ async def route_run(
         size,
         no_trials,
         antigravity,
+        agy_no_trials,
     )
 
 
