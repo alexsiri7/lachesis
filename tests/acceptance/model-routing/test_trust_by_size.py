@@ -81,7 +81,9 @@ class Factory:
         return self
 
     def _publish(self) -> None:
-        self.lachesis.github.on("GET", f"/repos/{REPO}/issues", json=list(self.items.values()))
+        self.lachesis.github.on(
+            "GET", f"/repos/{REPO}/issues", json=list(self.items.values())
+        )
         for number, item in self.items.items():
             self.lachesis.github.on("GET", f"/repos/{REPO}/issues/{number}", json=item)
 
@@ -105,7 +107,11 @@ class Factory:
             numbers.append(number)
             self.items[number] = _issue(number, closed=closed)
             self._publish()
-            await _ok(self.lachesis, "size_issue", {"repo": REPO, "issue": number, "size": size})
+            await _ok(
+                self.lachesis,
+                "size_issue",
+                {"repo": REPO, "issue": number, "size": size},
+            )
             await _ok(
                 self.lachesis,
                 "report_usage",
@@ -128,7 +134,9 @@ class Factory:
         return numbers
 
     async def route(self, kind: str, size: int, **extra: Any) -> dict[str, Any]:
-        return await _ok(self.lachesis, "route_run", {"kind": kind, "size": size, **extra})
+        return await _ok(
+            self.lachesis, "route_run", {"kind": kind, "size": size, **extra}
+        )
 
     async def size_entry(self, model: str, kind: str, size: int) -> dict[str, Any]:
         card = await _ok(self.lachesis, "read_scorecard", {})
@@ -156,7 +164,13 @@ async def test_reading_the_scorecard(lachesis: Lachesis) -> None:
         assert entry["runs"] == 2
         assert entry["merged_without_rework"] == 2
         assert entry["tokens_per_point"] == per_point
-        for key in ("retries", "audit_findings", "tokens", "cost_usd", "cost_per_point"):
+        for key in (
+            "retries",
+            "audit_findings",
+            "tokens",
+            "cost_usd",
+            "cost_per_point",
+        ):
             assert key in entry
 
 
@@ -174,7 +188,9 @@ async def test_cheap_model_for_triage(lachesis: Lachesis) -> None:
 @scenario("model-routing", "Smaller model for small work")
 async def test_smaller_model_for_small_work(lachesis: Lachesis) -> None:
     factory = await Factory(lachesis).start()
-    await factory.runs(SONNET, "tests", 3, 5, tokens=30)  # earns the right to trial upward
+    await factory.runs(
+        SONNET, "tests", 3, 5, tokens=30
+    )  # earns the right to trial upward
     await factory.runs(SONNET, "implementation", 3, 5, tokens=30)  # 10 per point
     await factory.runs(OPUS, "implementation", 3, 2, tokens=90)  # 30 per point
 
@@ -230,14 +246,29 @@ async def test_trial_share_respected(lachesis: Lachesis) -> None:
     sprint = await _ok(lachesis, "read_sprint", {})
 
     assert sprint["trial_budget_tokens"] == round(sprint["budget_tokens"] * 0.10)
-    trials = [entry["estimate_tokens"] or 0 for entry in sprint["plan"] if entry.get("trial")]
+    trials = [
+        entry["estimate_tokens"] or 0 for entry in sprint["plan"] if entry.get("trial")
+    ]
     assert sum(trials) <= sprint["trial_budget_tokens"]
+
+
+@scenario("model-routing", "Claude runs are not trials")
+async def test_claude_runs_are_not_trials(lachesis: Lachesis) -> None:
+    factory = await Factory(lachesis).start()
+    await factory.runs("claude-sonnet-5", "implementation", 3, 3, tokens=1_000_000)
+    await factory.runs("claude-opus-5-5[1m]", "audit", 1, 2, tokens=1_000_000)
+
+    sprint = await _ok(lachesis, "read_sprint", {})
+
+    assert sprint["trial_spent_tokens"] == 0
 
 
 @scenario("model-routing", "Failed trial redone")
 async def test_failed_trial_redone(lachesis: Lachesis) -> None:
     factory = await Factory(lachesis).start()
-    await factory.runs(HAIKU, "tests", 1, 5)  # trusted for tests, so it may trial implementation
+    await factory.runs(
+        HAIKU, "tests", 1, 5
+    )  # trusted for tests, so it may trial implementation
     trial = await factory.route("implementation", 1)
     assert trial["model"] == HAIKU and trial["trial"] is True
     [failed] = await factory.runs(HAIKU, "implementation", 1, 1, rework=1, closed=False)

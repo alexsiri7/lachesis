@@ -87,12 +87,26 @@ Each sprint SHALL set aside a trial share of its budget, 10 percent unless the a
 - WHEN the rework is routed
 - THEN a model trusted for that kind and size does it
 
+### Requirement: Only trials paid from the sprint's budget spend the trial share
+
+A run by a Claude model SHALL NOT count against the trial share: the factory runs its workflows' own Claude models on the allowance, so those runs are the allowance's work, whatever model id they report. A run on Google Antigravity SHALL NOT count against it either, as it spends the author's Antigravity plan, not the sprint's budget.
+
+#### Scenario: Claude runs are not trials
+- GIVEN a sprint whose only runs are by Claude models, reported as concrete ids such as claude-sonnet-5
+- WHEN its trial spend is read
+- THEN it is zero
+
 ### Requirement: Antigravity takes trials and the work Claude cannot
 
-The author SHALL be able to register Google Antigravity models the factory may route work to. A registered Antigravity model SHALL trial like any new model, within the trial share, and SHALL otherwise run only work no Claude account can take now, ahead of Requesty overflow. While a Claude account has allowance the run may use, Claude SHALL keep the work it is trusted for.
+The author SHALL be able to register Google Antigravity models the factory may route work to. A registered Antigravity model SHALL trial like any new model, outside the trial share: a spent trial share SHALL NOT stop its trials, while a failed trial on the issue SHALL. It SHALL otherwise run only work no Claude account can take now, ahead of Requesty overflow. While a Claude account has allowance the run may use, Claude SHALL keep the work it is trusted for.
 
 #### Scenario: Antigravity model trialled
 - GIVEN an Antigravity model registered with no runs yet
+- WHEN a 1-point triage run is routed
+- THEN the Antigravity model runs it on trial
+
+#### Scenario: Antigravity trials outside the trial share
+- GIVEN an Antigravity model registered with no runs yet and a sprint whose trial share is spent
 - WHEN a 1-point triage run is routed
 - THEN the Antigravity model runs it on trial
 

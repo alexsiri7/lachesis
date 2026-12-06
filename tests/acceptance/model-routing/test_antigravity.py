@@ -97,6 +97,40 @@ async def test_antigravity_model_trialled(lachesis: Lachesis) -> None:
     assert routed["account"] is None
 
 
+@scenario("model-routing", "Antigravity trials outside the trial share")
+async def test_antigravity_trials_outside_the_trial_share(lachesis: Lachesis) -> None:
+    await _factory(lachesis, claude_used_percent=10)
+    # An overflow model's trial runs reported every token the sprint spent: the share is gone.
+    items = {number: _issue(number) for number in range(200, 203)}
+    for number, item in items.items():
+        lachesis.github.on("GET", f"/repos/{REPO}/issues/{number}", json=item)
+    lachesis.github.on("GET", f"/repos/{REPO}/issues", json=list(items.values()))
+    for number in items:
+        await _ok(lachesis, "size_issue", {"repo": REPO, "issue": number, "size": 1})
+        await _ok(
+            lachesis,
+            "report_usage",
+            {
+                "repo": REPO,
+                "issue": number,
+                "model": "deepseek/deepseek-chat",
+                "kind": "triage",
+                "tokens_in": 10**12,
+                "tokens_out": 0,
+                "cost_usd": 0.01,
+                "account": "factory",
+            },
+        )
+    sprint = await _ok(lachesis, "read_sprint", {})
+    assert sprint["trial_spent_tokens"] >= sprint["trial_budget_tokens"]
+
+    routed = await _ok(lachesis, "route_run", {"kind": "triage", "size": 1})
+
+    assert routed["via"] == "antigravity"
+    assert routed["model"] == AGY
+    assert routed["trial"] is True
+
+
 @scenario("model-routing", "Claude keeps trusted work")
 async def test_claude_keeps_trusted_work(lachesis: Lachesis) -> None:
     await _factory(lachesis, claude_used_percent=10)
