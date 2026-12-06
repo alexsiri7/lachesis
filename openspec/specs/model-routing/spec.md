@@ -75,22 +75,26 @@ New models SHALL trial on triage and summarising before any other kind, SHALL tr
 
 ### Requirement: Trials are budgeted
 
-Each sprint SHALL set aside a trial share of its budget, 10 percent unless the author sets another, for runs by models not yet trusted for the kind and size they run. Trials SHALL be planned like any other work and SHALL NOT exceed the trial share. A trial that fails SHALL be redone by a trusted model within the same sprint. A run by a Claude model SHALL NOT count against the trial share: the factory runs its workflows' own Claude models on the allowance, so those runs are the allowance's work, whatever model id they report. A run on Google Antigravity SHALL NOT count against it either, as it spends the author's Antigravity plan, not the sprint's budget.
+Each sprint SHALL set aside a trial share of its budget, 10 percent unless the author sets another, for runs by models not yet trusted for the kind and size they run. Trials SHALL be planned like any other work and SHALL NOT exceed the trial share. A trial that fails SHALL be redone by a trusted model within the same sprint.
 
 #### Scenario: Trial share respected
 - GIVEN a sprint budget of 100 units with the default trial share
 - WHEN the sprint is planned
 - THEN no more than 10 units go to trial runs
 
-#### Scenario: Claude runs are not trials
-- GIVEN a sprint whose only runs are by Claude models, reported as concrete ids such as claude-sonnet-5
-- WHEN its trial spend is read
-- THEN it is zero
-
 #### Scenario: Failed trial redone
 - GIVEN a trial implementation run by Haiku that needed rework
 - WHEN the rework is routed
 - THEN a model trusted for that kind and size does it
+
+### Requirement: Only trials paid from the sprint's budget spend the trial share
+
+A run by a Claude model SHALL NOT count against the trial share: the factory runs its workflows' own Claude models on the allowance, so those runs are the allowance's work, whatever model id they report. A run on Google Antigravity SHALL NOT count against it either, as it spends the author's Antigravity plan, not the sprint's budget.
+
+#### Scenario: Claude runs are not trials
+- GIVEN a sprint whose only runs are by Claude models, reported as concrete ids such as claude-sonnet-5
+- WHEN its trial spend is read
+- THEN it is zero
 
 ### Requirement: Antigravity takes trials and the work Claude cannot
 
