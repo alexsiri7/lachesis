@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -10,10 +11,13 @@ import pytest
 from auth import current_db_user_id
 from tools.fuel import (
     account_status,
+    antigravity_group,
+    antigravity_status,
     fuel_status,
     overflow_status,
     read_fuel,
     register_account,
+    report_antigravity_fuel,
     report_fuel,
     report_overflow,
     report_usage,
@@ -279,6 +283,7 @@ async def test_nothing_reported(set_user_id: str) -> None:
                 "at_cap": False,
             },
             "accounts": [],
+            "antigravity": {"reported": False, "reported_at": None, "groups": []},
         }
     get.assert_called_once_with("test-uid")
 
@@ -522,3 +527,83 @@ def test_overflow_never_reported_has_no_cap_and_is_not_at_it() -> None:
         "left_usd": None,
         "at_cap": False,
     }
+
+
+_T0 = datetime(2026, 12, 6, 20, 0, tzinfo=UTC)
+
+
+def _agy_row(group: str, window: str, remaining: float, hours: float) -> dict[str, Any]:
+    return {
+        "group": group,
+        "window": window,
+        "remaining_percent": remaining,
+        "resets_at": _T0 + timedelta(hours=hours),
+        "reported_at": _T0,
+    }
+
+
+def test_antigravity_group_pauses_at_its_floor_until_the_reset() -> None:
+    rows = [
+        _agy_row("Gemini Models", "weekly", 81.0, 100),
+        _agy_row("Gemini Models", "5h", 8.0, 3),
+        _agy_row("Claude and GPT models", "weekly", 100.0, 160),
+        _agy_row("Claude and GPT models", "5h", 100.0, 5),
+    ]
+
+    status = antigravity_status(rows, _T0)
+
+    gemini, claude = status["groups"]
+    assert (gemini["group"], gemini["paused"]) == ("Gemini Models", True)
+    assert gemini["paused_until"] == (_T0 + timedelta(hours=3)).isoformat()
+    assert (claude["paused"], claude["paused_until"]) == (False, None)
+    assert status["reported"] is True
+
+
+def test_an_antigravity_limit_past_its_reset_counts_as_full() -> None:
+    rows = [_agy_row("Gemini Models", "weekly", 5.0, -1)]
+
+    [gemini] = antigravity_status(rows, _T0)["groups"]
+
+    assert gemini["paused"] is False
+    assert gemini["limits"][0]["remaining_percent"] == 100.0
+
+
+def test_an_agy_model_belongs_to_the_group_naming_its_family() -> None:
+    groups = [{"group": "Gemini Models"}, {"group": "Claude and GPT models"}]
+
+    assert antigravity_group("gemini-4-neon-high", groups) == groups[0]
+    assert antigravity_group("antigravity/claude-sonnet-5-5-medium", groups) == groups[1]
+    assert antigravity_group("gpt-6", groups) == groups[1]
+    assert antigravity_group("llama-5", groups) is None
+
+
+@pytest.mark.parametrize(
+    "bucket",
+    [
+        {
+            "group": "",
+            "window": "weekly",
+            "remaining_percent": 5,
+            "resets_at": "2026-12-07T00:00:00Z",
+        },
+        {
+            "group": "G",
+            "window": "daily",
+            "remaining_percent": 5,
+            "resets_at": "2026-12-07T00:00:00Z",
+        },
+        {
+            "group": "G",
+            "window": "5h",
+            "remaining_percent": 101,
+            "resets_at": "2026-12-07T00:00:00Z",
+        },
+        {"group": "G", "window": "5h", "remaining_percent": 5, "resets_at": "tomorrow"},
+    ],
+)
+async def test_report_antigravity_fuel_refuses_a_bad_bucket(
+    set_user_id: str, bucket: dict[str, Any]
+) -> None:
+    with patch("db.set_antigravity_fuel") as store, pytest.raises(ValueError):
+        await report_antigravity_fuel([bucket])
+    store.assert_not_called()

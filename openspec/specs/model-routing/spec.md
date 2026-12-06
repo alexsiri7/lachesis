@@ -119,3 +119,21 @@ The author SHALL be able to register Google Antigravity models the factory may r
 - GIVEN an Antigravity model trusted for triage and no Claude account with allowance the run may use
 - WHEN a triage run is routed
 - THEN the Antigravity model runs it
+
+### Requirement: Antigravity quota is reported
+
+The factory SHALL be able to report the Antigravity plan's quota as agy shows it: for each model group, the percent left of its weekly and five-hour limits and when each resets. read_fuel SHALL show it, a limit past its reset counting as full.
+
+#### Scenario: Antigravity quota reported
+- GIVEN the factory reports 81 percent of the Gemini group's weekly limit left
+- WHEN fuel is read
+- THEN the Gemini group shows 81 percent left of its weekly limit, not paused
+
+### Requirement: Antigravity waits at its quota floor
+
+The Antigravity plan is the author's own. While a group's weekly limit is at or below the weekly floor (20 percent unless the author sets another) or its five-hour limit at or below the five-hour floor (10 percent unless the author sets another), no model of that group SHALL be routed, until that limit resets.
+
+#### Scenario: Antigravity paused at its floor
+- GIVEN a registered Gemini model with no runs yet and its group's five-hour limit reported at 8 percent left
+- WHEN a 1-point triage run is routed
+- THEN the Gemini model is not chosen, and the answer says its group is paused until the five-hour limit resets
