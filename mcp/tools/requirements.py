@@ -607,10 +607,17 @@ async def _open_pull_request[T](
 
 
 async def _enable_automerge(repo: str, pr: dict[str, Any]) -> str | None:
-    """Enable automerge on *pr*, returning why it could not be, or ``None`` once it is."""
+    """Enable automerge on *pr*, returning why it could not be, or ``None`` once it is.
+
+    In a repo whose plan lacks auto-merge, ``None`` too: the factory merges its green
+    pull requests directly.
+    """
     try:
         repo_settings = await github.get_repo_settings(repo)
         if not repo_settings["allow_auto_merge"]:
+            if db.auto_merge_unavailable(_require_user_id(), repo):
+                logger.info("automerge unavailable on its plan repo=%s pr=%s", repo, pr["number"])
+                return None
             return f"{repo} does not allow auto-merge; turn on 'Allow auto-merge' in its settings"
         if repo_settings["allow_squash_merge"]:
             merge_method = "SQUASH"
@@ -2019,8 +2026,10 @@ _DASHBOARD_SECONDS = 25
 class _DashboardRepo:
     """What get_dashboard read from one repository, merged with the others afterwards."""
 
-    def __init__(self, repo: str) -> None:
+    def __init__(self, repo: str, auto_merge_unavailable: bool) -> None:
         self.repo = repo
+        # Its pull requests are merged directly, so none is a fault for want of automerge.
+        self.auto_merge_unavailable = auto_merge_unavailable
         self.entry: dict[str, Any] | None = None
         self.candidates: list[groups.Candidate] = []
         self.status_counts: Counter[str] = Counter()
@@ -2102,7 +2111,8 @@ async def _read_dashboard_repo(
         read.entry = repo_entry
         listed = True
         read.candidates.extend(repo_candidates)
-        read.faults = _merge_faults(repo_name, lachesis_prs)
+        if not read.auto_merge_unavailable:
+            read.faults = _merge_faults(repo_name, lachesis_prs)
         read.landing = landing_candidates
     except Exception as exc:
         logger.warning(
@@ -2313,10 +2323,15 @@ async def get_dashboard(
 
     repos = db.list_repos(user_id)
     registered = [normalize_repo(repo_row["repo_name"]) for repo_row in repos]
+    auto_merge_unavailable = {
+        normalize_repo(repo_row["repo_name"])
+        for repo_row in repos
+        if repo_row.get("auto_merge_unavailable")
+    }
     limit = asyncio.Semaphore(_DASHBOARD_CONCURRENCY)
 
     async def read_one(repo_name: str) -> _DashboardRepo:
-        read = _DashboardRepo(repo_name)
+        read = _DashboardRepo(repo_name, repo_name in auto_merge_unavailable)
         try:
             # Outside the semaphore, so a repo still waiting for a slot is cut too. The
             # slot bounds the listing's file reads; it is freed before the landing

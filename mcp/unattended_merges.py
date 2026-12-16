@@ -13,6 +13,7 @@ repository's green pull requests directly instead.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -38,14 +39,27 @@ _RULESET_APPROVALS = {
 }
 
 
-async def configure(repo: str) -> dict[str, str]:
-    """Configure *repo*, returning each setting that could not be, mapped to why."""
+@dataclass(frozen=True)
+class Setup:
+    """What configuring a repository left undone.
+
+    ``refused`` maps each setting that could not be configured to why;
+    ``auto_merge_unavailable`` is whether the repository's plan lacks auto-merge.
+    """
+
+    refused: dict[str, str] = field(default_factory=dict)
+    auto_merge_unavailable: bool = False
+
+
+async def configure(repo: str) -> Setup:
+    """Configure *repo*, returning what could not be configured."""
     try:
         current = await github.get_repo_settings(repo)
     except Exception as exc:
         reason = f"its settings could not be read: {_reason(exc)}"
-        return dict.fromkeys((*REPO_SETTINGS, BRANCH_PROTECTION_REVIEWS, RULESETS), reason)
+        return Setup(dict.fromkeys((*REPO_SETTINGS, BRANCH_PROTECTION_REVIEWS, RULESETS), reason))
     refused: dict[str, str] = {}
+    auto_merge_unavailable = False
     changes = {key: value for key, value in REPO_SETTINGS.items() if current[key] != value}
     if changes:
         try:
@@ -56,6 +70,7 @@ async def configure(repo: str) -> dict[str, str]:
             unapplied = [key for key, value in changes.items() if applied.get(key, value) != value]
             if "allow_auto_merge" in unapplied:
                 unapplied.remove("allow_auto_merge")
+                auto_merge_unavailable = True
                 logger.info("unattended merges: repo=%s cannot have auto-merge", repo)
             refused.update(
                 dict.fromkeys(
@@ -75,7 +90,7 @@ async def configure(repo: str) -> dict[str, str]:
         refused[RULESETS] = f"the rulesets could not be read: {_reason(exc)}"
     if refused:
         logger.warning("unattended merges: repo=%s refused=%s", repo, refused)
-    return refused
+    return Setup(refused, auto_merge_unavailable)
 
 
 async def _drop_protection_approvals(repo: str, branch: str) -> None:

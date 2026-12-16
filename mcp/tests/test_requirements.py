@@ -474,6 +474,13 @@ def _no_notes():
 
 
 @pytest.fixture(autouse=True)
+def _auto_merge_available():
+    """Every repo's plan has auto-merge unless a test says otherwise."""
+    with patch("tools.requirements.db.auto_merge_unavailable", return_value=False) as mock:
+        yield mock
+
+
+@pytest.fixture(autouse=True)
 def _no_automerge_refusals():
     """No automerge refusal is on record unless a test says otherwise."""
     with (
@@ -1009,6 +1016,37 @@ async def test_create_requirement_automerge_falls_back_gracefully_when_disabled(
     assert result["pr_url"] == "https://github.com/o/r/pull/5"
     # Only 8 requests — no GraphQL mutation sent
     assert len(httpx_mock.get_requests()) == 8
+
+
+async def test_create_requirement_in_a_repo_whose_plan_lacks_auto_merge_is_no_fault(
+    httpx_mock: HTTPXMock,
+    set_db_user_id: None,
+    _auto_merge_available: MagicMock,
+    _no_automerge_refusals: tuple[MagicMock, MagicMock],
+) -> None:
+    """The factory merges its green pull requests directly, so nothing is refused."""
+    _auto_merge_available.return_value = True
+    _, record = _no_automerge_refusals
+    httpx_mock.add_response(json=[])  # list_files
+    httpx_mock.add_response(json=[])  # list_lachesis_prs → no open PRs
+    httpx_mock.add_response(status_code=409, json={"message": "Protected"})
+    httpx_mock.add_response(json={"object": {"sha": "abc"}})  # get_branch_sha
+    httpx_mock.add_response(status_code=201, json={})  # create_branch
+    httpx_mock.add_response(json={"content": {}, "commit": {}})  # create_file on branch
+    httpx_mock.add_response(
+        status_code=201,
+        json={"number": 5, "html_url": "https://github.com/o/r/pull/5", "node_id": "PR_abc"},
+    )  # create_pull_request
+    httpx_mock.add_response(
+        json={"allow_auto_merge": False, "allow_squash_merge": True}
+    )  # get_repo_settings
+
+    result = await create_requirement("owner/repo", "My Feature", "Why", "What")
+
+    assert result["pr_url"] == "https://github.com/o/r/pull/5"
+    assert "fault" not in result
+    record.assert_not_called()
+    _auto_merge_available.assert_called_once_with("test-uid", "owner/repo")
 
 
 async def test_create_requirement_automerge_exception_falls_back_to_pr_url(
@@ -5202,6 +5240,32 @@ async def test_get_dashboard_reports_a_lachesis_pr_without_automerge_even_with_n
 
     [fault] = result["lachesis_faults"]
     assert "automerge is not enabled on it" in fault["fault"]
+
+
+async def test_get_dashboard_reports_no_fault_for_a_lachesis_pr_where_the_plan_lacks_auto_merge(
+    httpx_mock: HTTPXMock, set_db_user_id: None
+) -> None:
+    """The factory merges such a repository's green pull requests directly."""
+    with patch(
+        "tools.requirements.db.list_repos",
+        return_value=[{"repo_name": "owner/repo", "auto_merge_unavailable": True}],
+    ):
+        httpx_mock.add_response(json=[])  # list_files on main
+        httpx_mock.add_response(
+            json=[
+                {
+                    "head": {"ref": "lachesis/req-002-x"},
+                    "html_url": "https://x/pull/7",
+                    "number": 7,
+                    "auto_merge": None,
+                }
+            ]
+        )
+        httpx_mock.add_response(json=[])  # list_files on the PR branch
+        result = await get_dashboard()
+
+    assert result["lachesis_faults"] == []
+    assert result["summary"]["lachesis_fault_count"] == 0
 
 
 async def test_get_dashboard_reports_no_fault_for_a_lachesis_pr_with_automerge(

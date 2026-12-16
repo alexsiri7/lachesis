@@ -9,6 +9,7 @@ import pytest
 
 from auth import current_db_user_id
 from tools.repos import list_repos, prepare_registered_repos, register_repo, unregister_repo
+from unattended_merges import Setup
 
 
 @pytest.fixture()
@@ -23,8 +24,8 @@ def set_user_id():
 def configured() -> Iterator[MagicMock]:
     """GitHub configures every repo registered, and the outcome is recorded."""
     with (
-        patch("tools.repos.unattended_merges.configure", return_value={}) as configure,
-        patch("tools.repos.db.record_merge_setup_refusals"),
+        patch("tools.repos.unattended_merges.configure", return_value=Setup()) as configure,
+        patch("tools.repos.db.record_merge_setup"),
     ):
         yield configure
 
@@ -57,15 +58,16 @@ async def test_register_repo_records_and_returns_what_github_refused(
     set_user_id: str, configured: MagicMock
 ) -> None:
     refused = {"allow_auto_merge": "GitHub answered 403: Resource not accessible"}
-    configured.return_value = refused
+    configured.return_value = Setup(refused, auto_merge_unavailable=True)
     with (
         patch("tools.repos.db.register_repo", return_value={"repo_name": "owner/repo"}),
-        patch("tools.repos.db.record_merge_setup_refusals") as record,
+        patch("tools.repos.db.record_merge_setup") as record,
     ):
         result = await register_repo("https://github.com/owner/repo")
     configured.assert_called_once_with("owner/repo")
-    record.assert_called_once_with("test-uid", "owner/repo", refused)
+    record.assert_called_once_with("test-uid", "owner/repo", refused, True)
     assert result["merge_setup_refusals"] == refused
+    assert result["auto_merge_unavailable"] is True
 
 
 @pytest.mark.anyio
@@ -146,11 +148,11 @@ async def test_prepare_registered_repos_carries_on_past_a_repo_that_fails(
         {"user_id": "uid", "repo_name": "owner/broken"},
         {"user_id": "uid", "repo_name": "https://github.com/owner/fine"},
     ]
-    configured.side_effect = [RuntimeError("boom"), {}]
+    configured.side_effect = [RuntimeError("boom"), Setup()]
     with (
         patch("tools.repos.db.list_all_repos", return_value=rows),
-        patch("tools.repos.db.record_merge_setup_refusals") as record,
+        patch("tools.repos.db.record_merge_setup") as record,
     ):
         await prepare_registered_repos()
     configured.assert_called_with("owner/fine")
-    record.assert_called_once_with("uid", "owner/fine", {})
+    record.assert_called_once_with("uid", "owner/fine", {}, False)
