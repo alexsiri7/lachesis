@@ -34,7 +34,7 @@ When the default branch is protected, the system SHALL make every write through 
 
 ### Requirement: A Lachesis pull request that cannot merge by itself is a Lachesis fault
 
-When the system cannot enable automerge on a pull request it opens, it SHALL tell the caller why in terms they can act on. Any open Lachesis pull request that cannot merge without a human SHALL be reported as a Lachesis fault naming the reason, and SHALL NOT be reported as waiting on the author.
+When the system cannot enable automerge on a pull request it opens, other than in a repository whose plan lacks auto-merge, it SHALL tell the caller why in terms they can act on. Any open Lachesis pull request that cannot merge without a human SHALL be reported as a Lachesis fault naming the reason, and SHALL NOT be reported as waiting on the author.
 
 #### Scenario: Automerge refused
 - GIVEN a registered repository where automerge cannot be enabled

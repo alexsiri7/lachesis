@@ -4,7 +4,8 @@ Tables (all namespaced lachesis_):
   lachesis_users          — one row per authenticated Google identity
   lachesis_repos          — per-user repo registry, with the landing_signal that
                             decides when its requirements count as in production and the
-                            settings that could not be configured for unattended merges
+                            settings that could not be configured for unattended merges,
+                            and whether its plan lacks auto-merge
   lachesis_oauth_clients  — persisted OAuth client registrations
   lachesis_refresh_tokens — persisted refresh tokens (with expiry)
   lachesis_backlog        — per-repo backlog flags (interrupt)
@@ -172,7 +173,8 @@ def list_repos(user_id: str) -> list[dict[str, Any]]:
     """Return all repos registered by user_id, ordered by repo_name."""
     sql = text(
         """
-        SELECT id, repo_name, landing_signal, merge_setup_refusals, created_at
+        SELECT id, repo_name, landing_signal, merge_setup_refusals, auto_merge_unavailable,
+               created_at
         FROM lachesis_repos
         WHERE user_id = :user_id
         ORDER BY repo_name
@@ -198,19 +200,43 @@ _NORMALIZED_REPO_NAME = r"""regexp_replace(
             )"""
 
 
-def record_merge_setup_refusals(user_id: str, repo_name: str, refusals: dict[str, str]) -> None:
-    """Replace the settings recorded as refused for owner/repo *repo_name*, each mapped to
-    its reason, on every row the repo is registered under."""
+def record_merge_setup(
+    user_id: str, repo_name: str, refusals: dict[str, str], auto_merge_unavailable: bool
+) -> None:
+    """Replace what configuring owner/repo *repo_name* for unattended merges left undone:
+    the settings refused, each mapped to its reason, and whether its plan lacks
+    auto-merge, on every row the repo is registered under."""
     sql = text(
         f"""
         UPDATE lachesis_repos
-        SET merge_setup_refusals = CAST(:refusals AS jsonb)
+        SET merge_setup_refusals = CAST(:refusals AS jsonb),
+            auto_merge_unavailable = :auto_merge_unavailable
         WHERE user_id = :user_id AND {_NORMALIZED_REPO_NAME} = :repo_name
         """
     )
-    params = {"user_id": user_id, "repo_name": repo_name, "refusals": json.dumps(refusals)}
+    params = {
+        "user_id": user_id,
+        "repo_name": repo_name,
+        "refusals": json.dumps(refusals),
+        "auto_merge_unavailable": auto_merge_unavailable,
+    }
     with _engine().begin() as conn:
         conn.execute(sql, params)
+
+
+def auto_merge_unavailable(user_id: str, repo_name: str) -> bool:
+    """Whether owner/repo *repo_name*'s plan was last found to lack auto-merge."""
+    sql = text(
+        f"""
+        SELECT 1
+        FROM lachesis_repos
+        WHERE user_id = :user_id AND {_NORMALIZED_REPO_NAME} = :repo_name
+          AND auto_merge_unavailable
+        LIMIT 1
+        """
+    )
+    with _engine().connect() as conn:
+        return conn.execute(sql, {"user_id": user_id, "repo_name": repo_name}).first() is not None
 
 
 def get_landing_signal(user_id: str, repo_name: str) -> str:

@@ -52,6 +52,8 @@ async def register_repo(repo: str, landing_signal: str | None = None) -> dict[st
 
     The repo is then configured for unattended merges; the registration stands whatever
     GitHub refuses, and ``merge_setup_refusals`` maps each setting it refused to why.
+    ``auto_merge_unavailable`` says the repo's plan lacks auto-merge: known, not refused,
+    as the factory merges its green pull requests directly.
     """
     user_id = _require_user_id()
     if landing_signal is not None and landing_signal not in LANDING_SIGNALS:
@@ -60,16 +62,21 @@ async def register_repo(repo: str, landing_signal: str | None = None) -> dict[st
         )
     normalized = normalize_repo(repo)
     row = db.register_repo(user_id, normalized, landing_signal)
-    return {**row, "merge_setup_refusals": await prepare_for_unattended_merges(user_id, normalized)}
+    setup = await prepare_for_unattended_merges(user_id, normalized)
+    return {
+        **row,
+        "merge_setup_refusals": setup.refused,
+        "auto_merge_unavailable": setup.auto_merge_unavailable,
+    }
 
 
-async def prepare_for_unattended_merges(user_id: str, repo_name: str) -> dict[str, str]:
+async def prepare_for_unattended_merges(user_id: str, repo_name: str) -> unattended_merges.Setup:
     """Configure the repo registered as *repo_name* for unattended merges and record what
-    GitHub refused against it, whichever form its name is stored in."""
+    it left undone against it, whichever form its name is stored in."""
     repo = normalize_repo(repo_name)
-    refusals = await unattended_merges.configure(repo)
-    db.record_merge_setup_refusals(user_id, repo, refusals)
-    return refusals
+    setup = await unattended_merges.configure(repo)
+    db.record_merge_setup(user_id, repo, setup.refused, setup.auto_merge_unavailable)
+    return setup
 
 
 async def prepare_registered_repos() -> None:

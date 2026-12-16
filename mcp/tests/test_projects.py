@@ -14,6 +14,7 @@ from pytest_httpx import HTTPXMock
 from auth import current_db_user_id
 from tools.projects import create_project
 from tools.specs import list_capabilities, spec_problems
+from unattended_merges import Setup
 
 _NAME = "name-checker"
 _REPO = f"owner/{_NAME}"
@@ -65,7 +66,7 @@ def register() -> Iterator[MagicMock]:
     token = current_db_user_id.set("test-uid")
     with (
         patch("tools.repos.db.register_repo", return_value={}) as mock_register,
-        patch("tools.repos.prepare_for_unattended_merges", return_value={}),
+        patch("tools.repos.prepare_for_unattended_merges", return_value=Setup()),
     ):
         yield mock_register
     current_db_user_id.reset(token)

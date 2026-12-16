@@ -206,6 +206,8 @@ mcp.tool(
         "Registration stands whatever GitHub refuses; `merge_setup_refusals` maps each "
         "setting that could not be changed to why, and get_dashboard reports it as a "
         "Lachesis fault until a later registration or restart configures it. "
+        "`auto_merge_unavailable` is true when the repo's plan lacks auto-merge: that is "
+        "known, not a fault, as its green pull requests are merged directly. "
         "landing_signal decides when its "
         "requirements and spec changes count as landed in production: 'deployment' "
         "announces one only once a successful production deployment carries its final "

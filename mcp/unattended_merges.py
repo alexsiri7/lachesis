@@ -4,11 +4,16 @@ Auto-merge allowed, merged branches deleted, and no approving review required on
 default branch, by classic branch protection or by a ruleset.  Required status checks
 are never touched: they are what an unattended merge waits for.  Only what differs is
 changed, so a repository already prepared needs no permission to change anything.
+
+A private repository whose plan lacks auto-merge is known, not refused: GitHub accepts
+the change without applying it, and the factory's pull-request maintenance merges such a
+repository's green pull requests directly instead.
 """
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -34,14 +39,27 @@ _RULESET_APPROVALS = {
 }
 
 
-async def configure(repo: str) -> dict[str, str]:
-    """Configure *repo*, returning each setting that could not be, mapped to why."""
+@dataclass(frozen=True)
+class Setup:
+    """What configuring a repository left undone.
+
+    ``refused`` maps each setting that could not be configured to why;
+    ``auto_merge_unavailable`` is whether the repository's plan lacks auto-merge.
+    """
+
+    refused: dict[str, str] = field(default_factory=dict)
+    auto_merge_unavailable: bool = False
+
+
+async def configure(repo: str) -> Setup:
+    """Configure *repo*, returning what could not be configured."""
     try:
         current = await github.get_repo_settings(repo)
     except Exception as exc:
         reason = f"its settings could not be read: {_reason(exc)}"
-        return dict.fromkeys((*REPO_SETTINGS, BRANCH_PROTECTION_REVIEWS, RULESETS), reason)
+        return Setup(dict.fromkeys((*REPO_SETTINGS, BRANCH_PROTECTION_REVIEWS, RULESETS), reason))
     refused: dict[str, str] = {}
+    auto_merge_unavailable = False
     changes = {key: value for key, value in REPO_SETTINGS.items() if current[key] != value}
     if changes:
         try:
@@ -49,9 +67,14 @@ async def configure(repo: str) -> dict[str, str]:
         except Exception as exc:
             refused.update(dict.fromkeys(changes, _reason(exc)))
         else:
+            unapplied = [key for key, value in changes.items() if applied.get(key, value) != value]
+            if "allow_auto_merge" in unapplied:
+                unapplied.remove("allow_auto_merge")
+                auto_merge_unavailable = True
+                logger.info("unattended merges: repo=%s cannot have auto-merge", repo)
             refused.update(
                 dict.fromkeys(
-                    (key for key, value in changes.items() if applied.get(key, value) != value),
+                    unapplied,
                     "GitHub accepted the change but did not apply it, as it does when the "
                     "repository's plan lacks the feature",
                 )
@@ -67,7 +90,7 @@ async def configure(repo: str) -> dict[str, str]:
         refused[RULESETS] = f"the rulesets could not be read: {_reason(exc)}"
     if refused:
         logger.warning("unattended merges: repo=%s refused=%s", repo, refused)
-    return refused
+    return Setup(refused, auto_merge_unavailable)
 
 
 async def _drop_protection_approvals(repo: str, branch: str) -> None:

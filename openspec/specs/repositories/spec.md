@@ -26,7 +26,7 @@ Registering an already registered repository without giving a landing signal SHA
 
 ### Requirement: Registered repositories are prepared for unattended merges
 
-When a repository is registered, re-registered or created, and for every repository already registered, the system SHALL configure it so that its pull requests can merge without a human: auto-merge allowed, merged branches deleted, and no approving review required on the default branch. It SHALL leave required status checks in place. Whatever it cannot configure, it SHALL report to the caller, and the dashboard SHALL report that repository as a Lachesis fault naming the setting.
+When a repository is registered, re-registered or created, and for every repository already registered, the system SHALL configure it so that its pull requests can merge without a human: auto-merge allowed, merged branches deleted, no approving review required on the default branch, and required status checks left in place. Whatever it cannot configure it SHALL report to the caller, and the dashboard SHALL report as a Lachesis fault naming the setting, except auto-merge where the plan lacks it.
 
 #### Scenario: Registering a repository with auto-merge off
 - GIVEN a repository with auto-merge disabled and one approving review required on its default branch
