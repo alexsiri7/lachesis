@@ -991,8 +991,12 @@ async def test_create_requirement_automerge_enabled_when_available(httpx_mock: H
 
 async def test_create_requirement_automerge_falls_back_gracefully_when_disabled(
     httpx_mock: HTTPXMock,
+    set_db_user_id: None,
+    _auto_merge_available: MagicMock,
+    _no_automerge_refusals: tuple[MagicMock, MagicMock],
 ) -> None:
-    """When repo has allow_auto_merge=False, returns pr_url without error."""
+    """When repo has allow_auto_merge=False on a plan that has it, returns pr_url with a fault."""
+    _, record = _no_automerge_refusals
     httpx_mock.add_response(json=[])  # list_files
     httpx_mock.add_response(json=[])  # list_lachesis_prs → no open PRs
     httpx_mock.add_response(status_code=409, json={"message": "Protected"})
@@ -1014,6 +1018,10 @@ async def test_create_requirement_automerge_falls_back_gracefully_when_disabled(
     result = await create_requirement("owner/repo", "My Feature", "Why", "What")
 
     assert result["pr_url"] == "https://github.com/o/r/pull/5"
+    assert "fault" in result
+    _auto_merge_available.assert_called_once_with("test-uid", "owner/repo")
+    record.assert_called_once()
+    assert record.call_args[0][:3] == ("test-uid", "owner/repo", 5)
     # Only 8 requests — no GraphQL mutation sent
     assert len(httpx_mock.get_requests()) == 8
 

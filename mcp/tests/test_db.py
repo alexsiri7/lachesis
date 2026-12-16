@@ -162,6 +162,22 @@ def test_record_merge_setup_updates_every_row_the_repo_is_stored_under() -> None
     }
 
 
+def test_auto_merge_unavailable_is_true_only_for_a_repo_stored_as_lacking_it() -> None:
+    mock = _mock_engine([])
+    conn = mock.connect.return_value.__enter__.return_value
+    conn.execute.return_value.first.return_value = (1,)
+    with patch("db._engine", return_value=mock):
+        assert db.auto_merge_unavailable("uid", "owner/repo") is True
+    sql, params = conn.execute.call_args[0]
+    assert f"{db._NORMALIZED_REPO_NAME} = :repo_name" in str(sql)
+    assert "AND auto_merge_unavailable" in str(sql)
+    assert params == {"user_id": "uid", "repo_name": "owner/repo"}
+
+    conn.execute.return_value.first.return_value = None
+    with patch("db._engine", return_value=mock):
+        assert db.auto_merge_unavailable("uid", "owner/repo") is False
+
+
 def test_unregister_repo_no_exception() -> None:
     mock = _mock_engine([])
     with patch("db._engine", return_value=mock):
