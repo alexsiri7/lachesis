@@ -14,6 +14,7 @@ from pytest_httpx import HTTPXMock
 
 import github
 import main
+from auth import current_db_user_id
 from spec_reference import SpecReference, parse_reference
 from tools.requirements import (
     create_requirement,
@@ -86,9 +87,14 @@ The system SHALL create issues.
 
 @pytest.fixture(autouse=True)
 def _automerge_refusals_go_unrecorded():
-    """Recording a refusal is covered in test_requirements.py."""
-    with patch("tools.requirements.db.record_automerge_refusal"):
+    """Recording a refusal, and a plan lacking auto-merge, are covered in test_requirements.py."""
+    token = current_db_user_id.set("test-uid")
+    with (
+        patch("tools.requirements.db.auto_merge_unavailable", return_value=False),
+        patch("tools.requirements.db.record_automerge_refusal"),
+    ):
         yield
+    current_db_user_id.reset(token)
 
 
 def _dir(name: str) -> dict:
