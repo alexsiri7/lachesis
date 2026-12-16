@@ -4,6 +4,10 @@ Auto-merge allowed, merged branches deleted, and no approving review required on
 default branch, by classic branch protection or by a ruleset.  Required status checks
 are never touched: they are what an unattended merge waits for.  Only what differs is
 changed, so a repository already prepared needs no permission to change anything.
+
+A private repository whose plan lacks auto-merge is known, not refused: GitHub accepts
+the change without applying it, and the factory's pull-request maintenance merges such a
+repository's green pull requests directly instead.
 """
 
 from __future__ import annotations
@@ -49,9 +53,13 @@ async def configure(repo: str) -> dict[str, str]:
         except Exception as exc:
             refused.update(dict.fromkeys(changes, _reason(exc)))
         else:
+            unapplied = [key for key, value in changes.items() if applied.get(key, value) != value]
+            if "allow_auto_merge" in unapplied:
+                unapplied.remove("allow_auto_merge")
+                logger.info("unattended merges: repo=%s cannot have auto-merge", repo)
             refused.update(
                 dict.fromkeys(
-                    (key for key, value in changes.items() if applied.get(key, value) != value),
+                    unapplied,
                     "GitHub accepted the change but did not apply it, as it does when the "
                     "repository's plan lacks the feature",
                 )
