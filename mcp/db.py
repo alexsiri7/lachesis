@@ -2123,6 +2123,60 @@ def claim_sprint_report(
     return None if row is None else dict(row)
 
 
+def list_sprint_reports(user_id: str) -> list[dict[str, Any]]:
+    """Return every stored sprint report, oldest sprint first."""
+    sql = text(
+        f"""
+        SELECT {_SPRINT_REPORT_COLUMNS}
+        FROM lachesis_sprint_reports
+        WHERE user_id = :user_id
+        ORDER BY sprint_end
+        """
+    )
+    with _engine().connect() as conn:
+        return [dict(row) for row in conn.execute(sql, {"user_id": user_id}).mappings().all()]
+
+
+# ---------------------------------------------------------------------------
+# lachesis_sprint_plans
+# ---------------------------------------------------------------------------
+
+
+def record_sprint_plan(user_id: str, sprint_start: datetime, planned_points: int) -> None:
+    """Record the points planned for the sprint starting at *sprint_start*, unless they
+    were recorded already: a sprint keeps the points it planned at its first read."""
+    sql = text(
+        """
+        INSERT INTO lachesis_sprint_plans (user_id, sprint_start, planned_points)
+        VALUES (:user_id, :sprint_start, :planned_points)
+        ON CONFLICT (user_id, sprint_start) DO NOTHING
+        """
+    )
+    params = {"user_id": user_id, "sprint_start": sprint_start, "planned_points": planned_points}
+    with _engine().begin() as conn:
+        conn.execute(sql, params)
+
+
+def sprint_planned_points(user_id: str, start: datetime, end: datetime) -> int | None:
+    """Return the points first recorded as planned between *start* and *end*; None when
+    the plan was never read then.
+
+    Matched by when it was recorded rather than by its sprint start, which a weekly reset
+    that came early moves."""
+    sql = text(
+        """
+        SELECT planned_points
+        FROM lachesis_sprint_plans
+        WHERE user_id = :user_id AND recorded_at >= :start AND recorded_at < :end
+        ORDER BY recorded_at
+        LIMIT 1
+        """
+    )
+    params = {"user_id": user_id, "start": start, "end": end}
+    with _engine().connect() as conn:
+        return conn.execute(sql, params).scalar()
+
+
 # ---------------------------------------------------------------------------
 # lachesis_experiments
 # ---------------------------------------------------------------------------

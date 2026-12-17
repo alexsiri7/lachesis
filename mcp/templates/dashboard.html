@@ -104,6 +104,11 @@
   {% else %}
   <p class="text-sm text-gray-500">No sprint yet: the primary account has not reported fuel.</p>
   {% endif %}
+  {% if fuel.velocity %}
+  <p class="text-sm" data-velocity="{{ fuel.velocity | join(',') }}">
+    Velocity: {{ fuel.velocity | join(", ") }} points delivered, sprint by sprint, oldest first.
+  </p>
+  {% endif %}
   {% endif %}
 </section>
 

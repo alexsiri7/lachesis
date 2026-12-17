@@ -210,11 +210,12 @@ notification and adds a report note to the milestone.
 _SPRINT_REVIEW = """\
 Sprint review, for an unattended agent run on a schedule at each weekly allowance reset.
 Call report_sprint. It reports the sprint that last ended, once: the first call stores the
-report, adds a finding note to each issue with a miss — an estimate off by more than double,
-a retry or rework — sends the author one push notification and returns first_report true.
-A later call returns the same report with first_report false; then there is nothing to do.
-For each finding of a first report, read the estimates by kind and capability with it, call
-search_answered_questions, and if an answer already settles the finding, follow it. Otherwise:
+report, adds a finding note to each issue with a miss — a size misjudged (more than twice
+its estimate), a retry or rework — sends the author one push notification and returns
+first_report true. A later call returns the same report with first_report false; then there
+is nothing to do. For each finding of a first report, read the estimates by kind and
+capability and by size with it, call search_answered_questions, and if an answer already
+settles the finding, follow it. Otherwise:
 - a finding that needs a standing rule — a decision only the author can make for the miss not
   to recur, such as how far to trust a model or how to split work of a kind: ask_question
   with kind improvement, the finding in its context, blocking no issue;
