@@ -17,6 +17,7 @@ Tables (all namespaced lachesis_):
                             the issues in other repositories it waits on
   lachesis_milestones     — milestones and when the author started or dropped them
   lachesis_milestone_spec_changes — the spec changes each milestone groups, one milestone each
+  lachesis_milestone_reviews — every finished milestone review: milestone, when, tokens
   lachesis_antigravity_models — the Google Antigravity (agy) model ids the factory may route to
   lachesis_antigravity_fuel — the Antigravity plan's quota per model group and window, as last read
   lachesis_accounts       — the Claude accounts the factory may use: share, five-hour
@@ -1703,14 +1704,18 @@ def resolve_factory_token(token_hash: str) -> dict[str, Any] | None:
 
 MilestoneState = Literal["planned", "active", "verifying", "done", "dropped"]
 
-_MILESTONE_SELECT = """
+_MILESTONE_SPEC_CHANGES = """
+    COALESCE(
+        (SELECT array_agg(s.spec_change ORDER BY s.spec_change)
+         FROM lachesis_milestone_spec_changes s
+         WHERE s.milestone_id = m.id),
+        CAST('{}' AS integer[])
+    ) AS spec_changes
+"""
+
+_MILESTONE_SELECT = f"""
     SELECT m.id, m.repo_name, m.title, m.goal, m.created_at, m.started_at, m.dropped_at,
-           COALESCE(
-               (SELECT array_agg(s.spec_change ORDER BY s.spec_change)
-                FROM lachesis_milestone_spec_changes s
-                WHERE s.milestone_id = m.id),
-               CAST('{}' AS integer[])
-           ) AS spec_changes
+           {_MILESTONE_SPEC_CHANGES}
     FROM lachesis_milestones m
     WHERE m.user_id = :user_id AND m.repo_name = :repo_name
 """
@@ -1980,6 +1985,73 @@ def milestones_done_between(user_id: str, start: datetime, end: datetime) -> lis
         """
     )
     params = {"user_id": user_id, "start": start, "end": end, "done_suffix": ":done"}
+    with _engine().connect() as conn:
+        return [dict(row) for row in conn.execute(sql, params).mappings().all()]
+
+
+_MILESTONE_REVIEW_COLUMNS = "id, repo_name, milestone_id, reviewed_at, tokens_in, tokens_out"
+
+
+def record_milestone_review(
+    user_id: str, repo_name: str, milestone_id: int, tokens_in: int, tokens_out: int
+) -> dict[str, Any]:
+    """Store one finished review of the milestone, reviewed now."""
+    sql = text(
+        f"""
+        INSERT INTO lachesis_milestone_reviews
+            (user_id, repo_name, milestone_id, tokens_in, tokens_out)
+        VALUES (:user_id, :repo_name, :milestone_id, :tokens_in, :tokens_out)
+        RETURNING {_MILESTONE_REVIEW_COLUMNS}
+        """
+    )
+    params = {
+        "user_id": user_id,
+        "repo_name": repo_name,
+        "milestone_id": milestone_id,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+    }
+    with _engine().begin() as conn:
+        row = conn.execute(sql, params).mappings().first()
+    if row is None:
+        raise RuntimeError(f"record_milestone_review returned no row for {repo_name!r}")
+    return _milestone_review(row)
+
+
+def list_milestone_reviews(user_id: str) -> list[dict[str, Any]]:
+    """Return every milestone review of the account, oldest first."""
+    sql = text(
+        f"SELECT {_MILESTONE_REVIEW_COLUMNS} FROM lachesis_milestone_reviews "
+        "WHERE user_id = :user_id ORDER BY reviewed_at, id"
+    )
+    with _engine().connect() as conn:
+        rows = conn.execute(sql, {"user_id": user_id}).mappings().all()
+    return [_milestone_review(row) for row in rows]
+
+
+def _milestone_review(row: Any) -> dict[str, Any]:
+    return {**row, "tokens_in": int(row["tokens_in"]), "tokens_out": int(row["tokens_out"])}
+
+
+def list_review_candidates(user_id: str) -> list[dict[str, Any]]:
+    """Return every milestone of the account that is started, not dropped and not yet
+    recorded done, with its spec changes: the milestones a review may fall due on."""
+    sql = text(
+        f"""
+        SELECT m.id, m.repo_name, m.title, {_MILESTONE_SPEC_CHANGES}
+        FROM lachesis_milestones m
+        WHERE m.user_id = :user_id
+          AND m.started_at IS NOT NULL AND m.dropped_at IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM lachesis_events e
+              WHERE e.user_id = m.user_id AND e.repo_name = m.repo_name
+                AND e.kind = 'milestone_state_changed'
+                AND e.subject = m.id::text || :done_suffix
+          )
+        ORDER BY m.repo_name, m.id
+        """
+    )
+    params = {"user_id": user_id, "done_suffix": ":done"}
     with _engine().connect() as conn:
         return [dict(row) for row in conn.execute(sql, params).mappings().all()]
 

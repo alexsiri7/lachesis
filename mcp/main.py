@@ -782,18 +782,22 @@ mcp.tool(
         "estimates fit what is left of the trial share; then the open experiments' issues, "
         "marked `improvement` true, as far as their estimates fit that share, then the due "
         "audits in read_audit_history's order, each naming its `repo`, `audit` kind, "
-        "`capability` and estimate with its `confidence`, then the registered repositories' "
+        "`capability` and estimate with its `confidence`, then the milestones due for "
+        "review, each naming its `repo`, `milestone_review` (the milestone id), `title` and "
+        "estimate with its `confidence`, then the registered repositories' "
         "backlogs in computed order; each issue not waiting on the author, and "
         "included when its estimate fits what is left. A trial that does not fit its share "
         "is planned among them, for a trusted model; an experiment's issue that does not fit "
         "its share is not planned. An issue with no estimate is included, with "
         "`estimate_tokens` null; an audit with no estimate is not, as no run of its kind has "
-        "measured its cost. Also `tokens_per_point`, the price of a point across all kinds "
+        "measured its cost; a milestone review with no estimate is included. Also "
+        "`tokens_per_point`, the price of a point across all kinds "
         "and models of past issues (as estimate_issue measures it) with its "
         "`price_confidence`; `capacity_points`, the budget divided by that price (null with "
         "no history); and `planned_points`, the sizes of the planned issues. Derived on every "
         "read, so it follows focus changes. `unreadable` names the repositories whose "
-        "backlog, issues or audits could not be read, or were not read within "
+        "backlog, issues, audits or milestone reviews could not be read, or were not read "
+        "within "
         f"{sprint_tools._SPRINT_SECONDS} seconds, the call's time limit; the plan and "
         "price leave out what was not read. `reported` is false when no fuel has been "
         "reported."
@@ -926,6 +930,16 @@ mcp.tool(
     ),
     annotations=ToolAnnotations(readOnlyHint=True),
 )(milestone_tools.review_milestone)
+mcp.tool(
+    description=(
+        "Record a finished review of a started milestone in a registered repository, with "
+        "the tokens it used (`tokens_in`, `tokens_out`). A milestone is due for review when "
+        "a spec change in it has merged since its last recorded review, or has merged and it "
+        "was never reviewed; once recorded, it is not due again until another of its spec "
+        "changes merges. Refused for a planned or dropped milestone. Returns the stored "
+        "review."
+    ),
+)(milestone_tools.report_milestone_review)
 
 mcp.tool(
     description=(
@@ -1009,7 +1023,12 @@ mcp.tool(
         "alongside it — its repo, kind, capability, estimate and the model to run it on — "
         "in read_audit_history's order, never in a repository whose audit issue is open, "
         "and once fuel is reported only within pace and when its estimate fits the budget "
-        "left; `audit` is absent when there is none. Start it with start_audit."
+        "left; `audit` is absent when there is none. Start it with start_audit. "
+        "`milestone_review` names the next milestone due for review — its repo, "
+        "milestone, title, the spec changes merged since its last review (`merged_since`) "
+        "and estimate — under the same pace and budget rule; absent when there is none. "
+        "Review it as the milestone owner guidance says and record it with "
+        "report_milestone_review."
     ),
     annotations=ToolAnnotations(readOnlyHint=True),
 )(req_tools.next_issue)
@@ -1155,8 +1174,9 @@ mcp.tool(
         "specs, list_capabilities → propose_spec_change → create_github_issues naming the "
         "spec change; otherwise create_requirement → create_github_issues → link_issues. "
         "Without `repo`, returns both and how to tell which applies. Wherever the spec "
-        "workflow applies, also returns the milestone owner workflow for scheduled "
-        "unattended runs. Always returns the sprint review for the scheduled run at each "
+        "workflow applies, also returns the milestone owner workflow, which reviews a "
+        "milestone when next_issue offers its review. Always returns the sprint review for "
+        "the scheduled run at each "
         "weekly allowance reset, and points the scheduled morning agent to "
         "get_morning_briefing."
     ),

@@ -338,7 +338,10 @@ async def test_owner_guidance(lachesis: Lachesis) -> None:
     text = " ".join(guidance.lower().split())
     assert "milestone owner" in text
     assert "review_milestone" in text
+    assert "report_milestone_review" in text
     assert "never edits the spec" in text
+    owner = text[text.index("milestone owner, in") :]
+    assert "nothing runs it on a schedule" in owner
 
 
 def _milestone_notifications(lachesis: Lachesis) -> list[Notification]:

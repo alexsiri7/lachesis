@@ -152,11 +152,13 @@ Sprints run from one weekly allowance reset to the next. read_sprint returns the
 dates, its budget in tokens — every account's share less its reserve (unless released in the
 last 24 hours before its reset), and the overflow cap — what is spent and left, its capacity
 in points at the price of a point, and the plan: the backlog in order, together with the
-due audits, as far as estimates fit what is left. It is
+due audits and the due milestone reviews, as far as estimates fit what is left. It is
 derived on every read, so a new focus re-plans it. next_issue offers work other than
 security work only while it fits the budget left and spending is within pace, and says
 when the sprint budget is spent. Alongside the issue it names, under audit, the next due
-audit to start with start_audit, never in a repository whose audit issue is still open.
+audit to start with start_audit, never in a repository whose audit issue is still open,
+and under milestone_review the next milestone due for review, to review as the milestone
+owner does.
 At each allowance reset, the scheduled sprint review calls report_sprint (see Sprint
 review).
 
@@ -185,16 +187,20 @@ with ask_question, naming the Doppler project and the variable it belongs in.
 """
 
 _MILESTONE_OWNER = """\
-Milestone owner, for an unattended agent run on a schedule in repositories that use specs.
-On each run, call list_repos, then list_milestones for each repository, and call
-review_milestone on every milestone that is active or verifying. Close its gaps:
+Milestone owner, in repositories that use specs. A milestone falls due for review when a
+spec change in it has merged since its last review. Nothing runs it on a schedule:
+read_sprint plans the due reviews, and next_issue offers the next one under
+milestone_review, alongside its issue, within the sprint budget and pace. To start the
+review it offers, call review_milestone on that milestone. Close its gaps:
 - a requirement no issue names: create_github_issues with an issue naming its spec change,
   capability and requirement;
 - an issue closed without a merged pull request: create_github_issues with a spec gap
   (spec_gap: true) for the work it dropped;
 - a gap you cannot close without the author: ask_question about the milestone, and move on.
 Merges not yet in production need nothing from you. Then call add_note on the milestone
-with type progress, saying what you found and what you did.
+with type progress, saying what you found and what you did, and finish with
+report_milestone_review, giving the tokens the review used: until it is reported, the
+milestone stays due.
 The milestone owner never edits the spec: it never calls propose_spec_change or
 update_spec_change. When a milestone is done, Lachesis itself sends the author one push
 notification and adds a report note to the milestone.
@@ -1852,7 +1858,8 @@ async def next_issue(repo: str | None = None) -> dict[str, Any]:
     backlog.
 
     Whatever the issue, ``audit`` is the next due audit the factory may start alongside
-    it (see :func:`next_audit`), present only when there is one.
+    it (see :func:`next_audit`), and ``milestone_review`` the next milestone due for review
+    (see :func:`next_milestone_review`), each present only when there is one.
     """
     user_id = _require_user_id()
     if repo is not None:
@@ -1860,9 +1867,11 @@ async def next_issue(repo: str | None = None) -> dict[str, Any]:
     else:
         repos = [normalize_repo(row["repo_name"]) for row in db.list_repos(user_id)]
 
-    # audits, sprints and questions import this module, so they cannot be imported at the top.
+    # audits, sprints, milestones and questions import this module, so they cannot be
+    # imported at the top.
     from .audits import next_audit
     from .fuel import accounts_status
+    from .milestones import next_milestone_review
     from .questions import settle_open_questions
     from .sprints import estimates_by_issue, sprint_budget
 
@@ -1889,17 +1898,30 @@ async def next_issue(repo: str | None = None) -> dict[str, Any]:
             logger.warning("next_issue: could not read the due audits error=%r", exc)
             return None
 
-    # The backlogs and the due audits are read from GitHub at once: one repo after
-    # another, they cost the factory's call more than its minute. The audits' route and
-    # merges read the same whole listings, so each repository is listed once.
+    async def offer_review() -> dict[str, Any] | None:
+        try:
+            return await next_milestone_review(
+                user_id, repos[0] if repo is not None else None, budget
+            )
+        except Exception as exc:
+            logger.warning("next_issue: could not read the due milestone reviews error=%r", exc)
+            return None
+
+    # The backlogs, the due audits and the due milestone reviews are read from GitHub at
+    # once: one repo after another, they cost the factory's call more than its minute. The
+    # audits' route and merges and the reviews' merges read the same whole listings, so each
+    # repository is listed once.
     with github.sharing_listings():
-        audit, *results = await asyncio.gather(
+        audit, review, *results = await asyncio.gather(
             offer_audit(),
+            offer_review(),
             *(_scan_repo(name, user_id, now, cache, budget, estimates) for name in repos),
             return_exceptions=True,
         )
     if isinstance(audit, BaseException):
         raise audit
+    if isinstance(review, BaseException):
+        raise review
     scans: list[_RepoScan] = []
     scanned: list[str] = []
     unreadable: list[str] = []
@@ -1946,7 +1968,11 @@ async def next_issue(repo: str | None = None) -> dict[str, Any]:
     for _, candidate in candidates:
         del candidate["sort_key"]
     caveat = f" Could not read the backlog of {', '.join(unreadable)}." if unreadable else ""
-    offer = {"audit": audit} if audit is not None else {}
+    offer = {
+        key: value
+        for key, value in (("audit", audit), ("milestone_review", review))
+        if value is not None
+    }
 
     if candidates:
         chosen = candidates[0][1]
