@@ -388,7 +388,9 @@ _SPRINT_SECONDS = 25
 async def read_sprint() -> dict[str, Any]:
     """Return the current sprint: its dates, budget and the shares of it kept for trials
     and for improvement work, spending, the price of a point and the capacity in points it
-    gives, and the plan of issues, due audits and due milestone reviews.
+    gives, the plan of issues, due audits and due milestone reviews, and the velocity of
+    the sprints reported so far. The first read of a sprint records its planned points,
+    which its review compares with the points delivered.
 
     The call reads GitHub for at most ``_SPRINT_SECONDS`` seconds from when it starts:
     a repository whose backlog, issues, audits or milestone reviews it did not read by
@@ -508,6 +510,8 @@ async def _read_sprint() -> dict[str, Any]:
         reviews["due"],
     )
     price = price_per_point(history)
+    planned_points = sum(item.get("size") or 0 for item in plan if not item.get("split"))
+    db.record_sprint_plan(user_id, budget["start"], planned_points)
     return {
         "reported": True,
         **budget,
@@ -519,7 +523,8 @@ async def _read_sprint() -> dict[str, Any]:
         "capacity_points": capacity_points(budget["budget_tokens"], price),
         "plan": plan,
         "planned_tokens": _planned_tokens(plan),
-        "planned_points": sum(item.get("size") or 0 for item in plan if not item.get("split")),
+        "planned_points": planned_points,
+        "velocity": velocity(user_id),
         "not_planned": not_planned,
         "unreadable": list(
             dict.fromkeys(
@@ -531,6 +536,16 @@ async def _read_sprint() -> dict[str, Any]:
 
 ESTIMATE_MISS_FACTOR = 2
 REPEAT_THRESHOLD = 3
+
+
+def velocity(user_id: str) -> list[int]:
+    """Return the points delivered in each reported sprint, oldest first. A report stored
+    before reports counted points is left out."""
+    return [
+        row["report"]["points"]["delivered"]
+        for row in db.list_sprint_reports(user_id)
+        if "points" in row["report"]
+    ]
 
 
 def ended_sprint(row: dict[str, Any] | None, now: datetime) -> tuple[datetime, datetime] | None:
@@ -551,7 +566,8 @@ def _tokens(run: dict[str, Any]) -> int:
 def sprint_spending(
     runs: list[dict[str, Any]], row: dict[str, Any] | None, end: datetime
 ) -> dict[str, Any]:
-    """Return what the sprint's *runs* spent on Claude and on overflow.
+    """Return what the sprint's *runs* spent on Claude, by account, on overflow, and on
+    each model.
 
     A run with no cost was on the Claude allowance. The fuel report *row* adds the
     allowance used and the overflow spent against the cap only while it still
@@ -565,6 +581,12 @@ def sprint_spending(
         entry = by_account.setdefault(run.get("account") or "unnamed", {"runs": 0, "tokens": 0})
         entry["runs"] += 1
         entry["tokens"] += _tokens(run)
+    by_model: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        spent = by_model.setdefault(run["model"], {"runs": 0, "tokens": 0, "cost_usd": 0.0})
+        spent["runs"] += 1
+        spent["tokens"] += _tokens(run)
+        spent["cost_usd"] += run["cost_usd"] or 0.0
     return {
         "claude": {
             "runs": len(claude),
@@ -579,6 +601,26 @@ def sprint_spending(
             "spent_usd": fuel["overflow_spent_usd"] if fuel else None,
             "cap_usd": fuel["overflow_cap_usd"] if fuel else None,
         },
+        "models": [
+            {"model": model, **by_model[model], "cost_usd": round(by_model[model]["cost_usd"], 2)}
+            for model in sorted(by_model)
+        ],
+    }
+
+
+def _ratio(actual: int, estimate: int) -> float:
+    return round(actual / estimate, 2)
+
+
+def _totals(issues: list[dict[str, Any]], **fields: Any) -> dict[str, Any]:
+    estimate = sum(issue["estimate_tokens"] for issue in issues)
+    actual = sum(issue["actual_tokens"] for issue in issues)
+    return {
+        **fields,
+        "issues": len(issues),
+        "estimate_tokens": estimate,
+        "actual_tokens": actual,
+        "ratio": _ratio(actual, estimate),
     }
 
 
@@ -586,11 +628,13 @@ def estimate_accuracy(
     closed: list[tuple[str, int]],
     estimates: list[dict[str, Any]],
     usage: dict[str, dict[int, dict[str, int]]],
+    sizes: dict[tuple[str, int], int],
 ) -> dict[str, Any]:
     """Compare the estimate of each *closed* issue with its actual usage.
 
     Only an issue with a positive estimate and some reported usage counts. Returns
-    each issue and the totals by kind and capability; a ratio is actual over estimate.
+    each issue with its size from *sizes* (none when unsized), and the totals by kind and
+    capability and by size, unsized last; a ratio is actual over estimate.
     """
     by_issue = {(normalize_repo(row["repo_name"]), row["issue"]): row for row in estimates}
     issues: list[dict[str, Any]] = []
@@ -605,44 +649,52 @@ def estimate_accuracy(
                 "number": number,
                 "kind": estimate["kind"],
                 "capability": estimate["capability"],
+                "size": sizes.get((repo, number)),
                 "estimate_tokens": estimate["tokens"],
                 "actual_tokens": actual,
-                "ratio": round(actual / estimate["tokens"], 2),
+                "ratio": _ratio(actual, estimate["tokens"]),
             }
         )
 
-    groups: dict[tuple[str, str | None], dict[str, Any]] = {}
+    by_work: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
+    by_size: dict[int | None, list[dict[str, Any]]] = {}
     for issue in issues:
-        group = groups.setdefault(
-            (issue["kind"], issue["capability"]),
-            {
-                "kind": issue["kind"],
-                "capability": issue["capability"],
-                "issues": 0,
-                "estimate_tokens": 0,
-                "actual_tokens": 0,
-            },
-        )
-        group["issues"] += 1
-        group["estimate_tokens"] += issue["estimate_tokens"]
-        group["actual_tokens"] += issue["actual_tokens"]
-    by_kind_and_capability = [
-        {**group, "ratio": round(group["actual_tokens"] / group["estimate_tokens"], 2)}
-        for _, group in sorted(groups.items(), key=lambda item: (item[0][0], item[0][1] or ""))
+        by_work.setdefault((issue["kind"], issue["capability"]), []).append(issue)
+        by_size.setdefault(issue["size"], []).append(issue)
+    return {
+        "issues": issues,
+        "by_kind_and_capability": [
+            _totals(group, kind=kind, capability=capability)
+            for (kind, capability), group in sorted(
+                by_work.items(), key=lambda item: (item[0][0], item[0][1] or "")
+            )
+        ],
+        "by_size": [
+            _totals(group, size=size)
+            for size, group in sorted(
+                by_size.items(), key=lambda item: (item[0] is None, item[0] or 0)
+            )
+        ],
+    }
+
+
+def sizes_misjudged(accuracy_issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the issues among :func:`estimate_accuracy`'s that used more than
+    ``ESTIMATE_MISS_FACTOR`` times their estimate."""
+    return [
+        issue
+        for issue in accuracy_issues
+        if issue["actual_tokens"] > ESTIMATE_MISS_FACTOR * issue["estimate_tokens"]
     ]
-    return {"issues": issues, "by_kind_and_capability": by_kind_and_capability}
-
-
-def _is_estimate_miss(estimate: int, actual: int) -> bool:
-    return actual > ESTIMATE_MISS_FACTOR * estimate or ESTIMATE_MISS_FACTOR * actual < estimate
 
 
 def _miss_sentence(miss: dict[str, Any]) -> str:
-    if miss["kind"] == "estimate":
+    if miss["kind"] == "size_misjudged":
+        sized = f"sized {miss['size']} points" if miss["size"] is not None else "unsized"
         return (
-            f"estimated {miss['estimate_tokens']} tokens of {miss['work']} work in "
-            f"{miss['capability'] or 'no capability'}, used {miss['actual_tokens']} "
-            f"({miss['ratio']:.2f}x)."
+            f"size misjudged: {sized}, estimated {miss['estimate_tokens']} tokens of "
+            f"{miss['work']} work in {miss['capability'] or 'no capability'}, used "
+            f"{miss['actual_tokens']} ({miss['ratio']:.2f}x)."
         )
     if miss["kind"] == "retry":
         return f"{miss['count']} {'retry' if miss['count'] == 1 else 'retries'}."
@@ -652,27 +704,27 @@ def _miss_sentence(miss: dict[str, Any]) -> str:
 def sprint_findings(
     start: datetime,
     end: datetime,
-    accuracy_issues: list[dict[str, Any]],
+    misjudged: list[dict[str, Any]],
     runs: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Return one finding for each issue that missed during the sprint, by repo and issue.
 
-    A miss is an estimate off by more than ``ESTIMATE_MISS_FACTOR`` either way, or a
-    retry or rework on a run of the sprint.
+    A miss is a size *misjudged* (:func:`sizes_misjudged`), or a retry or rework on a
+    run of the sprint.
     """
     misses: dict[tuple[str, int], list[dict[str, Any]]] = {}
-    for issue in accuracy_issues:
-        if _is_estimate_miss(issue["estimate_tokens"], issue["actual_tokens"]):
-            misses.setdefault((issue["repo"], issue["number"]), []).append(
-                {
-                    "kind": "estimate",
-                    "work": issue["kind"],
-                    "capability": issue["capability"],
-                    "estimate_tokens": issue["estimate_tokens"],
-                    "actual_tokens": issue["actual_tokens"],
-                    "ratio": issue["ratio"],
-                }
-            )
+    for issue in misjudged:
+        misses.setdefault((issue["repo"], issue["number"]), []).append(
+            {
+                "kind": "size_misjudged",
+                "work": issue["kind"],
+                "capability": issue["capability"],
+                "size": issue["size"],
+                "estimate_tokens": issue["estimate_tokens"],
+                "actual_tokens": issue["actual_tokens"],
+                "ratio": issue["ratio"],
+            }
+        )
     failures: dict[tuple[str, int], dict[str, int]] = {}
     for run in runs:
         counts = failures.setdefault(
@@ -755,14 +807,18 @@ def _push_body(report: dict[str, Any]) -> str:
         estimates = f"Estimates: actual {ratio:.2f}x estimated over {len(estimated)} issues."
     else:
         estimates = "Estimates: no estimated issue closed."
+    points = report["points"]
+    planned = "not planned" if points["planned"] is None else f"of {points['planned']} planned"
     return "\n".join(
         [
             f"Delivered: {len(delivered['milestones'])} milestones, "
             f"{len(delivered['issues'])} issues.",
+            f"Points: {points['delivered']} delivered, {planned}.",
             f"Spent: {claude['tokens']} Claude tokens"
             + "".join(f" ({a['name']}: {a['tokens']})" for a in claude.get("accounts", []))
             + f"; {overflow['tokens']} overflow tokens, ${overflow['cost_usd']:.2f}.",
             estimates,
+            f"Sizes misjudged: {len(report['sizes_misjudged'])}.",
             f"Audits: {len(report['audits'])}, filing "
             f"{sum(len(audit['issues']) for audit in report['audits'])} findings.",
             f"Carried over: {len(report['carryover'])} issues.",
@@ -854,9 +910,17 @@ async def report_sprint() -> dict[str, Any]:
     carryover.sort(key=lambda ref: (ref["repo"], ref["number"]))
     delivered.sort(key=lambda ref: (ref["repo"], ref["number"]))
 
+    sizes = {
+        (normalize_repo(repo), issue): size
+        for (repo, issue), size in db.sizes_by_issue(user_id).items()
+    }
     accuracy = estimate_accuracy(
-        [(ref["repo"], ref["number"]) for ref in delivered], db.list_estimates(user_id), usage
+        [(ref["repo"], ref["number"]) for ref in delivered],
+        db.list_estimates(user_id),
+        usage,
+        sizes,
     )
+    misjudged = sizes_misjudged(accuracy["issues"])
     stop_the_line = repeated_failures(runs, capabilities)
     for repeat in stop_the_line:
         _stop_the_line(user_id, repeat)
@@ -870,11 +934,16 @@ async def report_sprint() -> dict[str, Any]:
             ],
             "issues": delivered,
         },
+        "points": {
+            "planned": db.sprint_planned_points(user_id, start, end),
+            "delivered": sum(sizes.get((ref["repo"], ref["number"]), 0) for ref in delivered),
+        },
         "spending": sprint_spending(runs, fuel, end),
         "estimates": accuracy,
+        "sizes_misjudged": misjudged,
         "carryover": carryover,
         "audits": sprint_audits(db.list_audit_runs(user_id), start, end),
-        "findings": sprint_findings(start, end, accuracy["issues"], runs),
+        "findings": sprint_findings(start, end, misjudged, runs),
         "stop_the_line": stop_the_line,
         "experiments": [experiment_view(row) for row in db.list_open_experiments(user_id)],
         "unreadable": unreadable,

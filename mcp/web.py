@@ -32,7 +32,7 @@ from tools.fuel import accounts_status
 from tools.repos import normalize_repo
 from tools.requirements import waiting_on_author
 from tools.specs import read_spec_progress, spec_change_status, uses_specs
-from tools.sprints import sprint_budget
+from tools.sprints import sprint_budget, velocity
 
 logger = logging.getLogger(__name__)
 
@@ -75,10 +75,10 @@ _STARTED_MILESTONES = ("active", "verifying")
 
 
 async def _factory_sections(lachesis_uid: str, repos: list[str]) -> dict[str, Any]:
-    """Return fuel and the sprint, each repository's backlog and what is next, the
-    started milestones and the audit history, read through the same tool functions the
-    MCP tools are, so the page and the tools agree. A section that cannot be read carries
-    its error instead."""
+    """Return fuel, the sprint and the velocity, each repository's backlog and what is
+    next, the started milestones and the audit history, read through the same tool
+    functions the MCP tools are, so the page and the tools agree. A section that cannot be
+    read carries its error instead."""
     token = current_db_user_id.set(lachesis_uid)
     try:
         sections: dict[str, Any] = {}
@@ -92,7 +92,11 @@ async def _factory_sections(lachesis_uid: str, repos: list[str]) -> dict[str, An
                 settings.claude_usd_per_million_tokens,
                 accounts_status(lachesis_uid, now),
             )
-            sections["fuel"] = {"fuel": fuel, "sprint": budget}
+            sections["fuel"] = {
+                "fuel": fuel,
+                "sprint": budget,
+                "velocity": velocity(lachesis_uid),
+            }
         except Exception as exc:
             logger.warning("web: could not read fuel: %r", exc)
             sections["fuel"] = {"error": "could not read fuel"}

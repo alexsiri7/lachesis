@@ -26,6 +26,7 @@ from tools.sprints import (
     read_sprint,
     repeated_failures,
     report_sprint,
+    sizes_misjudged,
     sprint_budget,
     sprint_findings,
     sprint_spending,
@@ -64,6 +65,17 @@ def _no_milestone_reviews():
     """Milestone reviews in the plan are covered by their own tests below."""
     with patch(
         "tools.sprints.review_history", AsyncMock(return_value={"due": [], "unreadable": []})
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _no_sprint_history():
+    """No sprint planned or reported before unless a test says otherwise."""
+    with (
+        patch("db.record_sprint_plan"),
+        patch("db.sprint_planned_points", return_value=None),
+        patch("db.list_sprint_reports", return_value=[]),
     ):
         yield
 
@@ -307,6 +319,26 @@ async def test_read_sprint_counts_the_points_planned_but_not_an_issue_to_split(
         (2, True),
     ]
     assert result["planned_points"] == 5
+
+
+async def test_read_sprint_records_its_planned_points_and_reads_the_velocity(
+    set_user_id: str,
+) -> None:
+    """Scenario: Points planned against delivered — the points delivered sprint by sprint."""
+    reports = [
+        {"report": {"start": "old"}},
+        {"report": {"points": {"planned": 40, "delivered": 31}}},
+        {"report": {"points": {"planned": None, "delivered": 12}}},
+    ]
+    with (
+        _two_repos(sizes={("owner/a", 1): 5}),
+        patch("db.record_sprint_plan") as record,
+        patch("db.list_sprint_reports", return_value=reports),
+    ):
+        result = await read_sprint()
+
+    record.assert_called_once_with("test-uid", result["start"], 5)
+    assert result["velocity"] == [31, 12]
 
 
 def test_improvement_work_is_planned_first_within_its_share() -> None:
@@ -724,10 +756,12 @@ def _run(
     retries: int = 0,
     rework: int = 0,
     repo: str = "owner/repo",
+    model: str = "claude",
 ) -> dict[str, Any]:
     return {
         "repo_name": repo,
         "issue": issue,
+        "model": model,
         "tokens_in": 100,
         "tokens_out": 10,
         "cost_usd": cost,
@@ -825,7 +859,12 @@ def test_trial_spend_is_zero_when_the_sprint_reported_no_run_tokens() -> None:
 
 
 def test_spending_splits_claude_runs_from_overflow_runs() -> None:
-    runs = [_run(1), _run(2), _run(3, cost=0.104), _run(4, cost=0.2)]
+    runs = [
+        _run(1),
+        _run(2),
+        _run(3, cost=0.104, model="deepseek"),
+        _run(4, cost=0.2, model="deepseek"),
+    ]
 
     spending = sprint_spending(runs, _fuel(resets_at=_END), _END)
 
@@ -842,6 +881,10 @@ def test_spending_splits_claude_runs_from_overflow_runs() -> None:
         "spent_usd": 0.5,
         "cap_usd": 1.0,
     }
+    assert spending["models"] == [
+        {"model": "claude", "runs": 2, "tokens": 220, "cost_usd": 0.0},
+        {"model": "deepseek", "runs": 2, "tokens": 220, "cost_usd": 0.3},
+    ]
 
 
 def test_spending_leaves_out_a_fuel_report_on_another_week() -> None:
@@ -866,11 +909,15 @@ def test_estimate_accuracy_compares_each_issue_and_each_kind_and_capability() ->
     estimates = [_estimate(1, 100), _estimate(2, 300), _estimate(3, 50, capability=None)]
     usage = {"owner/repo": {1: {"implementation": 150, "tests": 50}, 2: {"tests": 100}, 3: {}}}
 
-    accuracy = estimate_accuracy([("owner/repo", n) for n in (1, 2, 3)], estimates, usage)
+    sizes = {("owner/repo", 1): 2}
 
-    assert [(i["number"], i["actual_tokens"], i["ratio"]) for i in accuracy["issues"]] == [
-        (1, 200, 2.0),
-        (2, 100, 0.33),
+    accuracy = estimate_accuracy([("owner/repo", n) for n in (1, 2, 3)], estimates, usage, sizes)
+
+    assert [
+        (i["number"], i["size"], i["actual_tokens"], i["ratio"]) for i in accuracy["issues"]
+    ] == [
+        (1, 2, 200, 2.0),
+        (2, None, 100, 0.33),
     ]
     assert accuracy["by_kind_and_capability"] == [
         {
@@ -882,16 +929,20 @@ def test_estimate_accuracy_compares_each_issue_and_each_kind_and_capability() ->
             "ratio": 0.75,
         }
     ]
+    assert accuracy["by_size"] == [
+        {"size": 2, "issues": 1, "estimate_tokens": 100, "actual_tokens": 200, "ratio": 2.0},
+        {"size": None, "issues": 1, "estimate_tokens": 300, "actual_tokens": 100, "ratio": 0.33},
+    ]
 
 
 def test_estimate_accuracy_skips_issues_without_an_estimate() -> None:
     usage = {"owner/repo": {1: {"tests": 10}, 2: {"tests": 10}}}
 
     accuracy = estimate_accuracy(
-        [("owner/repo", 1), ("owner/repo", 2)], [_estimate(1, None)], usage
+        [("owner/repo", 1), ("owner/repo", 2)], [_estimate(1, None)], usage, {}
     )
 
-    assert accuracy == {"issues": [], "by_kind_and_capability": []}
+    assert accuracy == {"issues": [], "by_kind_and_capability": [], "by_size": []}
 
 
 def _accuracy(issue: int, estimate: int, actual: int) -> dict[str, Any]:
@@ -900,6 +951,7 @@ def _accuracy(issue: int, estimate: int, actual: int) -> dict[str, Any]:
         "number": issue,
         "kind": "implementation",
         "capability": "backlog",
+        "size": 5,
         "estimate_tokens": estimate,
         "actual_tokens": actual,
         "ratio": round(actual / estimate, 2),
@@ -910,19 +962,17 @@ def test_a_repeated_estimate_miss_is_a_finding_on_each_issue() -> None:
     """Scenario: Repeated estimate miss."""
     issues = [_accuracy(1, 40_000, 95_000), _accuracy(2, 10_000, 25_000)]
 
-    findings = sprint_findings(_START, _END, issues, [])
+    findings = sprint_findings(_START, _END, sizes_misjudged(issues), [])
 
     assert [(f["repo"], f["issue"]) for f in findings] == [("owner/repo", 1), ("owner/repo", 2)]
-    assert findings[0]["text"] == (
-        "Sprint 2026-09-27 to 2026-10-04 review: estimated 40000 tokens of implementation "
-        "work in backlog, used 95000 (2.38x)."
-    )
+    assert findings[0]["misses"][0]["kind"] == "size_misjudged"
 
 
-def test_an_estimate_within_double_is_no_finding() -> None:
-    issues = [_accuracy(1, 100, 200), _accuracy(2, 100, 50)]
+def test_only_an_issue_over_twice_its_estimate_is_a_size_misjudged() -> None:
+    """Scenario: Size misjudged."""
+    issues = [_accuracy(1, 100, 201), _accuracy(2, 100, 200), _accuracy(3, 100, 20)]
 
-    assert sprint_findings(_START, _END, issues, []) == []
+    assert [issue["number"] for issue in sizes_misjudged(issues)] == [1]
 
 
 def test_retries_and_rework_on_an_issue_are_one_finding() -> None:
@@ -1000,7 +1050,11 @@ def _ended_sprint(
         patch("github.list_all_issues", AsyncMock(side_effect=list_all_issues)),
         patch("db.usage_by_issue", return_value={1: {"implementation": 500}, 2: {"tests": 10}}),
         patch("db.list_estimates", return_value=[_estimate(1, 100), _estimate(2, 10)]),
-        patch("db.sizes_by_issue", return_value={}),
+        patch(
+            "db.sizes_by_issue",
+            return_value={("owner/repo", 1): 3, ("owner/repo", 2): 2, ("owner/repo", 10): 5},
+        ),
+        patch("db.sprint_planned_points", return_value=8) as planned_points,
         patch(
             "db.milestones_done_between",
             return_value=[
@@ -1014,6 +1068,7 @@ def _ended_sprint(
     ):
         clock.now.return_value = _NOW
         mocks["list_runs"] = list_runs
+        mocks["planned_points"] = planned_points
         yield mocks
 
 
@@ -1036,6 +1091,9 @@ async def test_report_sprint_reports_the_sprint_that_ended(set_user_id: str) -> 
         (1, 5.0),
         (2, 1.0),
     ]
+    assert result["points"] == {"planned": 8, "delivered": 5}
+    mocks["planned_points"].assert_called_once_with("test-uid", _START, _END)
+    assert [i["number"] for i in result["sizes_misjudged"]] == [1]
     assert [f["issue"] for f in result["findings"]] == [1, 10]
     assert result["experiments"] == []
     assert result["unreadable"] == []
@@ -1048,8 +1106,10 @@ async def test_report_sprint_reports_the_sprint_that_ended(set_user_id: str) -> 
     assert push["title"] == "Sprint report: 2026-09-27 to 2026-10-04"
     assert push["body"].splitlines() == [
         "Delivered: 2 milestones, 2 issues.",
+        "Points: 5 delivered, of 8 planned.",
         "Spent: 330 Claude tokens (unnamed: 330); 110 overflow tokens, $0.25.",
         "Estimates: actual 4.64x estimated over 2 issues.",
+        "Sizes misjudged: 1.",
         "Audits: 0, filing 0 findings.",
         "Carried over: 3 issues.",
         "Findings: 2.",
