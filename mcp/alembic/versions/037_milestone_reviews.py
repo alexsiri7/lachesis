@@ -1,8 +1,9 @@
 """Milestone reviews: lachesis_milestone_reviews
 
-One row per finished review of a milestone, with the tokens it used. A started milestone
-is due for review when a spec change in it merged after its latest row here; that is
-derived on every read, so only the reviews themselves are stored.
+One row per review of a milestone: when it started and, once finished, when and with the
+tokens it used. A started milestone is due for review when a spec change in it merged after
+its latest finished review here; that is derived on every read, so only the reviews
+themselves are stored.
 
 Revision ID: 037
 Revises: 036
@@ -32,11 +33,12 @@ def upgrade() -> None:
         sa.Column("repo_name", sa.Text(), nullable=False),
         sa.Column("milestone_id", sa.BigInteger(), nullable=False),
         sa.Column(
-            "reviewed_at",
+            "started_at",
             sa.TIMESTAMP(timezone=True),
             nullable=False,
             server_default=sa.text("now()"),
         ),
+        sa.Column("reviewed_at", sa.TIMESTAMP(timezone=True), nullable=True),
         sa.Column("tokens_in", sa.BigInteger(), nullable=False, server_default="0"),
         sa.Column("tokens_out", sa.BigInteger(), nullable=False, server_default="0"),
         sa.ForeignKeyConstraint(
@@ -56,7 +58,7 @@ def upgrade() -> None:
     op.create_index(
         "lachesis_milestone_reviews_lookup",
         "lachesis_milestone_reviews",
-        ["user_id", "milestone_id", "reviewed_at"],
+        ["user_id", "milestone_id", "started_at"],
         if_not_exists=True,
     )
 

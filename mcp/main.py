@@ -932,12 +932,22 @@ mcp.tool(
 )(milestone_tools.review_milestone)
 mcp.tool(
     description=(
-        "Record a finished review of a started milestone in a registered repository, with "
-        "the tokens it used (`tokens_in`, `tokens_out`). A milestone is due for review when "
-        "a spec change in it has merged since its last recorded review, or has merged and it "
-        "was never reviewed; once recorded, it is not due again until another of its spec "
-        "changes merges. Refused for a planned or dropped milestone. Returns the stored "
-        "review."
+        "Start a review of a started milestone in a registered repository: next_issue does "
+        "not offer the milestone's review again for 24 hours from now unless it is recorded "
+        "first with report_milestone_review. Refused for a planned or dropped milestone, and "
+        "while a review of it started in the last 24 hours is not yet recorded. Returns the "
+        "stored review, with `started_at`."
+    ),
+)(milestone_tools.start_milestone_review)
+mcp.tool(
+    description=(
+        "Record that the started review of a milestone in a registered repository finished, "
+        "with the tokens it used (`tokens_in`, `tokens_out`). A milestone is due for review "
+        "when a spec change in it has merged since its last recorded review, or has merged "
+        "and it was never reviewed; once recorded, it is not due again until another of its "
+        "spec changes merges. Refused for a planned or dropped milestone, and when no review "
+        "of it was started with start_milestone_review and left unrecorded. Returns the "
+        "stored review."
     ),
 )(milestone_tools.report_milestone_review)
 
@@ -1026,9 +1036,10 @@ mcp.tool(
         "left; `audit` is absent when there is none. Start it with start_audit. "
         "`milestone_review` names the next milestone due for review — its repo, "
         "milestone, title, the spec changes merged since its last review (`merged_since`) "
-        "and estimate — under the same pace and budget rule; absent when there is none. "
-        "Review it as the milestone owner guidance says and record it with "
-        "report_milestone_review."
+        "and estimate — under the same pace and budget rule, never one whose review started "
+        "in the last 24 hours and is not yet recorded; absent when there is none. Start it "
+        "with start_milestone_review, review it as the milestone owner guidance says and "
+        "record it with report_milestone_review."
     ),
     annotations=ToolAnnotations(readOnlyHint=True),
 )(req_tools.next_issue)

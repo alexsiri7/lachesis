@@ -103,6 +103,7 @@ async def test_review_recorded(lachesis: Lachesis) -> None:
     milestone = await _milestone(lachesis, merged=True)
     assert await _planned_reviews(lachesis) == [milestone]
 
+    await _ok(lachesis, "start_milestone_review", {"repo": REPO, "milestone": milestone})
     await _ok(
         lachesis,
         "report_milestone_review",
@@ -121,3 +122,13 @@ async def test_due_review_offered(lachesis: Lachesis) -> None:
 
     assert offer["milestone_review"]["repo"] == REPO
     assert offer["milestone_review"]["milestone"] == milestone
+
+
+@scenario("milestones", "Review in progress not offered")
+async def test_review_in_progress_not_offered(lachesis: Lachesis) -> None:
+    milestone = await _milestone(lachesis, merged=True)
+    await _ok(lachesis, "start_milestone_review", {"repo": REPO, "milestone": milestone})
+
+    offer = await _ok(lachesis, "next_issue", {})
+
+    assert "milestone_review" not in offer

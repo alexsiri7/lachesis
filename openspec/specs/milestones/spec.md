@@ -71,13 +71,19 @@ A started milestone that is neither dropped nor done SHALL be due for review whe
 
 ### Requirement: Due milestone reviews are planned into the sprint
 
-Due milestone reviews SHALL be planned into the sprint alongside issues and due audits, each estimated from the tokens past reviews used, marked low confidence until there are five, and SHALL be offered to the factory as due audits are, within the sprint budget and pace.
+Due milestone reviews SHALL be planned into the sprint alongside issues and due audits, each estimated from the tokens past reviews used, marked low confidence until there are five, and SHALL be offered to the factory as due audits are, within the sprint budget and pace. A review the factory started SHALL NOT be offered again until it is recorded or 24 hours have passed since it started.
 
 #### Scenario: Due review offered
 - GIVEN a milestone due for review
 - AND room in the sprint budget
 - WHEN the factory draws its next work
 - THEN it is offered the milestone's review
+
+#### Scenario: Review in progress not offered
+- GIVEN a milestone due for review
+- AND the factory has started its review
+- WHEN the factory draws its next work
+- THEN it is not offered the milestone's review
 
 ### Requirement: The factory owns the milestone
 

@@ -191,7 +191,8 @@ Milestone owner, in repositories that use specs. A milestone falls due for revie
 spec change in it has merged since its last review. Nothing runs it on a schedule:
 read_sprint plans the due reviews, and next_issue offers the next one under
 milestone_review, alongside its issue, within the sprint budget and pace. To start the
-review it offers, call review_milestone on that milestone. Close its gaps:
+review it offers, call start_milestone_review, which keeps it from being offered again for
+24 hours, then call review_milestone on that milestone. Close its gaps:
 - a requirement no issue names: create_github_issues with an issue naming its spec change,
   capability and requirement;
 - an issue closed without a merged pull request: create_github_issues with a spec gap
@@ -200,7 +201,7 @@ review it offers, call review_milestone on that milestone. Close its gaps:
 Merges not yet in production need nothing from you. Then call add_note on the milestone
 with type progress, saying what you found and what you did, and finish with
 report_milestone_review, giving the tokens the review used: until it is reported, the
-milestone stays due.
+milestone stays due, and it is offered again once those 24 hours pass.
 The milestone owner never edits the spec: it never calls propose_spec_change or
 update_spec_change. When a milestone is done, Lachesis itself sends the author one push
 notification and adds a report note to the milestone.

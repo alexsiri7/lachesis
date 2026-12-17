@@ -657,6 +657,37 @@ async def test_read_sprint_names_every_repo_when_the_audits_are_not_read_in_time
     assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
 
 
+async def test_read_sprint_names_every_repo_when_the_milestone_reviews_cannot_be_read(
+    set_user_id: str,
+) -> None:
+    with (
+        _two_repos(),
+        patch("tools.sprints.review_history", AsyncMock(side_effect=RuntimeError("gone"))),
+    ):
+        result = await read_sprint()
+
+    assert result["unreadable"] == ["owner/a", "owner/b"]
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
+
+
+async def test_read_sprint_names_every_repo_when_the_milestone_reviews_are_not_read_in_time(
+    set_user_id: str,
+) -> None:
+    async def review_history(_user_id: str) -> dict[str, Any]:
+        await asyncio.sleep(60)
+        raise AssertionError("not cut short")
+
+    with (
+        _two_repos(),
+        patch("tools.sprints.review_history", review_history),
+        patch("tools.sprints._SPRINT_SECONDS", 0.2),
+    ):
+        result = await asyncio.wait_for(read_sprint(), 5)
+
+    assert result["unreadable"] == ["owner/a", "owner/b"]
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
+
+
 async def test_read_sprint_with_no_fuel_has_no_sprint(set_user_id: str) -> None:
     with patch("db.get_fuel", return_value=None):
         result = await read_sprint()
