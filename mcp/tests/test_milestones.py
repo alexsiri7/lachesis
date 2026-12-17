@@ -817,10 +817,10 @@ async def test_review_history_names_a_repo_whose_milestones_cannot_be_derived() 
     assert history["unreadable"] == [_REPO]
 
 
-def _started_review(hours_ago: float, *, recorded: bool = False) -> dict[str, Any]:
+def _started_review(hours_ago: float, *, recorded: bool = False, id: int = 1) -> dict[str, Any]:
     started = datetime.now(UTC) - timedelta(hours=hours_ago)
     return {
-        "id": 1,
+        "id": id,
         "repo_name": _REPO,
         "milestone_id": 7,
         "started_at": started,
@@ -831,18 +831,26 @@ def _started_review(hours_ago: float, *, recorded: bool = False) -> dict[str, An
 
 
 @pytest.mark.parametrize(
-    ("review", "busy"),
+    ("listed", "busy"),
     [
-        (_started_review(1), [7]),
-        (_started_review(25), []),
-        (_started_review(1, recorded=True), []),
+        ([_started_review(1)], [7]),
+        ([_started_review(25)], []),
+        ([_started_review(1, recorded=True)], []),
+        ([_started_review(1, id=2), _started_review(30, recorded=True)], [7]),
+        ([_started_review(30), _started_review(1, recorded=True, id=2)], []),
     ],
-    ids=["started an hour ago", "started over a day ago", "recorded"],
+    ids=[
+        "started an hour ago",
+        "started over a day ago",
+        "recorded",
+        "second review started, listed before the first",
+        "second review recorded, listed after the first",
+    ],
 )
 async def test_a_review_is_in_progress_until_recorded_or_a_day_has_passed(
-    review: dict[str, Any], busy: list[int]
+    listed: list[dict[str, Any]], busy: list[int]
 ) -> None:
-    candidates, reviews, listing = _history_reads([review])
+    candidates, reviews, listing = _history_reads(listed)
     with candidates, reviews, listing, _progress(_entry(170, status="in_progress")):
         history = await milestones.review_history("test-uid")
 

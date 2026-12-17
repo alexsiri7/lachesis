@@ -515,9 +515,10 @@ async def _done(repo: str, candidates: list[dict[str, Any]]) -> set[int] | None:
 
 
 def _in_progress(reviews: list[dict[str, Any]], now: datetime) -> dict[int, datetime]:
-    """When each milestone's latest review started, among *reviews* (oldest first), for
+    """When each milestone's latest review started, among *reviews* in any order, for
     those not yet recorded that started within ``_REVIEW_HOLD`` of *now*."""
-    latest = {review["milestone_id"]: review for review in reviews}
+    by_start = sorted(reviews, key=lambda review: (review["started_at"], review["id"]))
+    latest = {review["milestone_id"]: review for review in by_start}
     return {
         milestone: review["started_at"]
         for milestone, review in latest.items()
