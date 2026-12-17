@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -531,6 +532,8 @@ async def test_milestone_tools_are_registered() -> None:
         "drop_milestone",
         "add_milestone_spec_change",
         "remove_milestone_spec_change",
+        "start_milestone_review",
+        "report_milestone_review",
     ):
         assert name in tools
     for name in ("get_milestone", "list_milestones", "review_milestone"):
@@ -731,3 +734,209 @@ async def test_review_refuses_a_milestone_that_has_not_started_or_was_dropped() 
             await milestones.review_milestone("lachesis", 7)
 
         progress.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Reviews falling due
+# ---------------------------------------------------------------------------
+
+_REVIEWED = datetime(2026, 12, 10, tzinfo=UTC)
+
+
+def _pull(number: int, *, closed_at: str | None, merged: bool = True) -> dict[str, Any]:
+    return {
+        "number": number,
+        "is_pull_request": True,
+        "merged": merged,
+        "state": "closed" if closed_at else "open",
+        "closed_at": closed_at,
+    }
+
+
+@pytest.mark.parametrize(
+    ("pull", "last_reviewed", "due"),
+    [
+        (_pull(170, closed_at="2026-12-11T00:00:00Z"), _REVIEWED, 1),
+        (_pull(170, closed_at="2026-12-09T00:00:00Z"), _REVIEWED, 0),
+        (_pull(170, closed_at="2026-12-09T00:00:00Z"), None, 1),
+        (_pull(170, closed_at="2026-12-11T00:00:00Z", merged=False), None, 0),
+        (_pull(170, closed_at=None, merged=False), None, 0),
+        (_pull(171, closed_at="2026-12-11T00:00:00Z"), None, 0),
+    ],
+    ids=[
+        "merged after the last review",
+        "merged before the last review",
+        "merged, never reviewed",
+        "closed without merging",
+        "still open",
+        "not in the milestone",
+    ],
+)
+def test_a_review_falls_due_only_on_a_merge_since_the_last(
+    pull: dict[str, Any], last_reviewed: datetime | None, due: int
+) -> None:
+    assert milestones._merged_since_review([170], last_reviewed, [pull]) == due
+
+
+_MERGED = [_pull(170, closed_at="2026-12-11T00:00:00Z")]
+
+
+def _history_reads(reviews: list[dict[str, Any]] | None = None):
+    """One started milestone, 7, whose spec change 170 merged and was never reviewed."""
+    return (
+        patch("tools.milestones.db.list_review_candidates", return_value=[_row()]),
+        patch("tools.milestones.db.list_milestone_reviews", return_value=reviews or []),
+        patch("tools.milestones.github.list_all_issues", AsyncMock(return_value=_MERGED)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("deployed", "due"), [("success", []), ("failure", [7])], ids=["done", "not yet live"]
+)
+async def test_a_milestone_derived_done_is_never_due_for_review(
+    deployment: AsyncMock, deployed: str, due: list[int]
+) -> None:
+    deployment.return_value = {"state": deployed, "url": "https://deploy/1"}
+    candidates, reviews, listing = _history_reads()
+    with candidates, reviews, listing, _progress(_entry(170)):
+        history = await milestones.review_history("test-uid")
+
+    assert [entry["milestone"] for entry in history["due"]] == due
+    assert history["unreadable"] == []
+
+
+async def test_review_history_names_a_repo_whose_milestones_cannot_be_derived() -> None:
+    candidates, reviews, listing = _history_reads()
+    failing = patch(
+        "tools.milestones.read_spec_progress", AsyncMock(side_effect=RuntimeError("down"))
+    )
+    with candidates, reviews, listing, failing:
+        history = await milestones.review_history("test-uid")
+
+    assert history["due"] == []
+    assert history["unreadable"] == [_REPO]
+
+
+def _started_review(hours_ago: float, *, recorded: bool = False, id: int = 1) -> dict[str, Any]:
+    started = datetime.now(UTC) - timedelta(hours=hours_ago)
+    return {
+        "id": id,
+        "repo_name": _REPO,
+        "milestone_id": 7,
+        "started_at": started,
+        "reviewed_at": started + timedelta(minutes=30) if recorded else None,
+        "tokens_in": 10 if recorded else 0,
+        "tokens_out": 5 if recorded else 0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("listed", "busy"),
+    [
+        ([_started_review(1)], [7]),
+        ([_started_review(25)], []),
+        ([_started_review(1, recorded=True)], []),
+        ([_started_review(1, id=2), _started_review(30, recorded=True)], [7]),
+        ([_started_review(30), _started_review(1, recorded=True, id=2)], []),
+    ],
+    ids=[
+        "started an hour ago",
+        "started over a day ago",
+        "recorded",
+        "second review started, listed before the first",
+        "second review recorded, listed after the first",
+    ],
+)
+async def test_a_review_is_in_progress_until_recorded_or_a_day_has_passed(
+    listed: list[dict[str, Any]], busy: list[int]
+) -> None:
+    candidates, reviews, listing = _history_reads(listed)
+    with candidates, reviews, listing, _progress(_entry(170, status="in_progress")):
+        history = await milestones.review_history("test-uid")
+
+    assert history["in_progress"] == busy
+
+
+def _due_review(repo: str, estimate: int | None, milestone: int = 7) -> dict[str, Any]:
+    return {"repo": repo, "milestone": milestone, "title": "Widgets", "estimate_tokens": estimate}
+
+
+async def _next_review(
+    due: list[dict[str, Any]],
+    repo: str | None,
+    budget: dict[str, Any] | None,
+    in_progress: list[int] | None = None,
+) -> dict[str, Any] | None:
+    history = AsyncMock(
+        return_value={"due": due, "in_progress": in_progress or [], "unreadable": []}
+    )
+    with patch("tools.milestones.review_history", history):
+        return await milestones.next_milestone_review("test-uid", repo, budget)
+
+
+async def test_next_review_waits_while_spending_is_ahead_of_pace() -> None:
+    due = [_due_review(_REPO, 10)]
+    assert await _next_review(due, None, {"within_pace": False, "left_tokens": 100}) is None
+
+
+async def test_next_review_passes_over_one_too_big_for_the_budget_left() -> None:
+    due = [_due_review(_REPO, 500), _due_review("owner/other", 50)]
+    offered = await _next_review(due, None, {"within_pace": True, "left_tokens": 100})
+    assert offered == due[1]
+
+
+async def test_next_review_offers_only_the_named_repository() -> None:
+    due = [_due_review("owner/other", None), _due_review(_REPO, None)]
+    assert await _next_review(due, _REPO, None) == due[1]
+
+
+async def test_next_review_passes_over_one_in_progress() -> None:
+    due = [_due_review(_REPO, None, 7), _due_review(_REPO, None, 8)]
+    assert await _next_review(due, None, None, in_progress=[7]) == due[1]
+
+
+async def test_starting_a_review_is_refused_while_one_is_in_progress() -> None:
+    with (
+        patch("tools.milestones.db.get_milestone", return_value=_row()),
+        patch("tools.milestones.db.list_milestone_reviews", return_value=[_started_review(1)]),
+        patch("tools.milestones.db.start_milestone_review") as start,
+        pytest.raises(ValueError, match="not recorded yet"),
+    ):
+        await milestones.start_milestone_review("lachesis", 7)
+
+    start.assert_not_called()
+
+
+async def test_a_review_left_unrecorded_for_a_day_may_start_again() -> None:
+    with (
+        patch("tools.milestones.db.get_milestone", return_value=_row()),
+        patch("tools.milestones.db.list_milestone_reviews", return_value=[_started_review(25)]),
+        patch(
+            "tools.milestones.db.start_milestone_review", return_value=_started_review(0)
+        ) as start,
+    ):
+        review = await milestones.start_milestone_review("lachesis", 7)
+
+    start.assert_called_once_with("test-uid", _REPO, 7)
+    assert review["reviewed_at"] is None
+
+
+async def test_reporting_a_review_refuses_a_milestone_that_has_not_started_or_was_dropped() -> None:
+    for row, state in [(_row(started=False), "planned"), (_row(dropped=True), "dropped")]:
+        with (
+            patch("tools.milestones.db.get_milestone", return_value=row),
+            patch("tools.milestones.db.finish_milestone_review") as finish,
+            pytest.raises(ValueError, match=f"Milestone 7 is {state}"),
+        ):
+            await milestones.report_milestone_review("lachesis", 7)
+
+        finish.assert_not_called()
+
+
+async def test_reporting_a_review_is_refused_when_none_was_started() -> None:
+    with (
+        patch("tools.milestones.db.get_milestone", return_value=_row()),
+        patch("tools.milestones.db.finish_milestone_review", return_value=None),
+        pytest.raises(ValueError, match="start_milestone_review"),
+    ):
+        await milestones.report_milestone_review("lachesis", 7)

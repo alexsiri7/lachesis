@@ -59,6 +59,15 @@ def _no_audits():
         yield
 
 
+@pytest.fixture(autouse=True)
+def _no_milestone_reviews():
+    """Milestone reviews in the plan are covered by their own tests below."""
+    with patch(
+        "tools.sprints.review_history", AsyncMock(return_value={"due": [], "unreadable": []})
+    ):
+        yield
+
+
 _RESETS_AT = datetime(2026, 10, 11, 9, tzinfo=UTC)
 _NOW = _RESETS_AT - timedelta(days=2)
 
@@ -419,6 +428,34 @@ def test_an_audit_no_run_has_measured_is_not_planned() -> None:
     assert not_planned == 0
 
 
+def _due_review(milestone: int, estimate: int | None) -> dict[str, Any]:
+    return {
+        "repo": "owner/repo",
+        "milestone": milestone,
+        "title": f"Milestone {milestone}",
+        "estimate_tokens": estimate,
+        "confidence": "low",
+    }
+
+
+def test_due_milestone_reviews_share_the_budget_after_the_audits() -> None:
+    """An unestimated review is planned while budget is left; an estimated one counts."""
+    plan, not_planned = plan_with_improvement(
+        [_entry(1), _entry(2)],
+        set(),
+        _estimates({1: 30, 2: 30}),
+        left_tokens=100,
+        improvement_tokens=0,
+        due_audits=[_due_audit("security", 30)],
+        due_reviews=[_due_review(7, None), _due_review(8, 30), _due_review(9, 50)],
+    )
+
+    assert [
+        item.get("number") or item.get("audit") or item["milestone_review"] for item in plan
+    ] == ["security", 7, 8, 1]
+    assert not_planned == 2
+
+
 async def test_read_sprint_plans_the_due_audits_and_names_repos_it_could_not_audit(
     set_user_id: str,
 ) -> None:
@@ -612,6 +649,37 @@ async def test_read_sprint_names_every_repo_when_the_audits_are_not_read_in_time
     with (
         _two_repos(),
         patch("tools.sprints.audit_history", audit_history),
+        patch("tools.sprints._SPRINT_SECONDS", 0.2),
+    ):
+        result = await asyncio.wait_for(read_sprint(), 5)
+
+    assert result["unreadable"] == ["owner/a", "owner/b"]
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
+
+
+async def test_read_sprint_names_every_repo_when_the_milestone_reviews_cannot_be_read(
+    set_user_id: str,
+) -> None:
+    with (
+        _two_repos(),
+        patch("tools.sprints.review_history", AsyncMock(side_effect=RuntimeError("gone"))),
+    ):
+        result = await read_sprint()
+
+    assert result["unreadable"] == ["owner/a", "owner/b"]
+    assert [(item["repo"], item["number"]) for item in result["plan"]] == [("owner/a", 1)]
+
+
+async def test_read_sprint_names_every_repo_when_the_milestone_reviews_are_not_read_in_time(
+    set_user_id: str,
+) -> None:
+    async def review_history(_user_id: str) -> dict[str, Any]:
+        await asyncio.sleep(60)
+        raise AssertionError("not cut short")
+
+    with (
+        _two_repos(),
+        patch("tools.sprints.review_history", review_history),
         patch("tools.sprints._SPRINT_SECONDS", 0.2),
     ):
         result = await asyncio.wait_for(read_sprint(), 5)

@@ -173,26 +173,37 @@ def estimate_tokens(size: int | None, price: Price) -> int | None:
     return round(size * price["tokens_per_point"])
 
 
-class AuditEstimate(TypedDict):
+class MeanEstimate(TypedDict):
     estimate_tokens: int | None
     confidence: db.EstimateConfidence
     samples: int
 
 
-def estimate_audit(runs: list[dict[str, Any]], kind: str) -> AuditEstimate:
-    """Return an audit of *kind* in tokens: the mean of the past *runs* of that kind that
-    reported tokens, at low confidence from fewer than ``NORMAL_CONFIDENCE_SAMPLES``.
-    With none there is no estimate."""
+def _mean_estimate(records: list[dict[str, Any]]) -> MeanEstimate:
+    """The mean tokens of the *records* that reported any, at low confidence from fewer
+    than ``NORMAL_CONFIDENCE_SAMPLES``. With none there is no estimate."""
     measured = [
-        run["tokens_in"] + run["tokens_out"]
-        for run in runs
-        if run["kind"] == kind and run["tokens_in"] + run["tokens_out"] > 0
+        record["tokens_in"] + record["tokens_out"]
+        for record in records
+        if record["tokens_in"] + record["tokens_out"] > 0
     ]
     return {
         "estimate_tokens": round(sum(measured) / len(measured)) if measured else None,
         "confidence": "normal" if len(measured) >= NORMAL_CONFIDENCE_SAMPLES else "low",
         "samples": len(measured),
     }
+
+
+def estimate_audit(runs: list[dict[str, Any]], kind: str) -> MeanEstimate:
+    """Return an audit of *kind* in tokens: the mean of the past *runs* of that kind that
+    reported tokens (see :func:`_mean_estimate`)."""
+    return _mean_estimate([run for run in runs if run["kind"] == kind])
+
+
+def estimate_milestone_review(reviews: list[dict[str, Any]]) -> MeanEstimate:
+    """Return a milestone review in tokens: the mean of the past *reviews* that reported
+    tokens (see :func:`_mean_estimate`)."""
+    return _mean_estimate(reviews)
 
 
 async def estimate_issue(

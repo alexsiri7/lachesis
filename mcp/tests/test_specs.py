@@ -960,9 +960,13 @@ async def test_owner_guidance(httpx_mock: HTTPXMock, specs: bool | None) -> None
     guidance = await get_initial_instructions(_REPO if specs else None)
 
     assert "Milestone owner" in guidance
-    assert "review_milestone on every milestone that is active or verifying" in guidance
-    assert "add_note on the milestone" in guidance
-    assert "never edits the spec" in guidance
+    owner = guidance[guidance.index("Milestone owner, in") :]
+    assert "under\nmilestone_review" in owner
+    assert "call review_milestone on that milestone" in owner
+    assert "add_note on the milestone" in owner
+    assert "report_milestone_review" in owner
+    assert "never edits the spec" in owner
+    assert "Nothing runs it on a schedule" in owner
 
 
 @pytest.mark.parametrize("specs", [True, False, None])
@@ -1062,6 +1066,7 @@ _GUIDANCE_FIELDS = {
     "audit_finding",
     "author_request",
     "first_report",
+    "milestone_review",
     "spec_change",
     "spec_gap",
     "stop_the_line",

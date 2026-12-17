@@ -17,6 +17,7 @@ Tables (all namespaced lachesis_):
                             the issues in other repositories it waits on
   lachesis_milestones     — milestones and when the author started or dropped them
   lachesis_milestone_spec_changes — the spec changes each milestone groups, one milestone each
+  lachesis_milestone_reviews — every milestone review: milestone, started, finished, tokens
   lachesis_antigravity_models — the Google Antigravity (agy) model ids the factory may route to
   lachesis_antigravity_fuel — the Antigravity plan's quota per model group and window, as last read
   lachesis_accounts       — the Claude accounts the factory may use: share, five-hour
@@ -1703,14 +1704,18 @@ def resolve_factory_token(token_hash: str) -> dict[str, Any] | None:
 
 MilestoneState = Literal["planned", "active", "verifying", "done", "dropped"]
 
-_MILESTONE_SELECT = """
+_MILESTONE_SPEC_CHANGES = """
+    COALESCE(
+        (SELECT array_agg(s.spec_change ORDER BY s.spec_change)
+         FROM lachesis_milestone_spec_changes s
+         WHERE s.milestone_id = m.id),
+        CAST('{}' AS integer[])
+    ) AS spec_changes
+"""
+
+_MILESTONE_SELECT = f"""
     SELECT m.id, m.repo_name, m.title, m.goal, m.created_at, m.started_at, m.dropped_at,
-           COALESCE(
-               (SELECT array_agg(s.spec_change ORDER BY s.spec_change)
-                FROM lachesis_milestone_spec_changes s
-                WHERE s.milestone_id = m.id),
-               CAST('{}' AS integer[])
-           ) AS spec_changes
+           {_MILESTONE_SPEC_CHANGES}
     FROM lachesis_milestones m
     WHERE m.user_id = :user_id AND m.repo_name = :repo_name
 """
@@ -1982,6 +1987,90 @@ def milestones_done_between(user_id: str, start: datetime, end: datetime) -> lis
     params = {"user_id": user_id, "start": start, "end": end, "done_suffix": ":done"}
     with _engine().connect() as conn:
         return [dict(row) for row in conn.execute(sql, params).mappings().all()]
+
+
+_MILESTONE_REVIEW_COLUMNS = (
+    "id, repo_name, milestone_id, started_at, reviewed_at, tokens_in, tokens_out"
+)
+
+
+def start_milestone_review(user_id: str, repo_name: str, milestone_id: int) -> dict[str, Any]:
+    """Store a review of the milestone, started now and not yet finished."""
+    sql = text(
+        f"""
+        INSERT INTO lachesis_milestone_reviews (user_id, repo_name, milestone_id)
+        VALUES (:user_id, :repo_name, :milestone_id)
+        RETURNING {_MILESTONE_REVIEW_COLUMNS}
+        """
+    )
+    params = {"user_id": user_id, "repo_name": repo_name, "milestone_id": milestone_id}
+    with _engine().begin() as conn:
+        row = conn.execute(sql, params).mappings().first()
+    if row is None:
+        raise RuntimeError(f"start_milestone_review returned no row for {repo_name!r}")
+    return _milestone_review(row)
+
+
+def finish_milestone_review(
+    user_id: str, repo_name: str, milestone_id: int, tokens_in: int, tokens_out: int
+) -> dict[str, Any] | None:
+    """Finish the milestone's latest unfinished review now, with its tokens; ``None`` when
+    no review of it is unfinished."""
+    sql = text(
+        f"""
+        UPDATE lachesis_milestone_reviews
+        SET reviewed_at = now(), tokens_in = :tokens_in, tokens_out = :tokens_out
+        WHERE id = (
+            SELECT id FROM lachesis_milestone_reviews
+            WHERE user_id = :user_id AND repo_name = :repo_name
+              AND milestone_id = :milestone_id AND reviewed_at IS NULL
+            ORDER BY started_at DESC, id DESC
+            LIMIT 1
+        )
+        RETURNING {_MILESTONE_REVIEW_COLUMNS}
+        """
+    )
+    params = {
+        "user_id": user_id,
+        "repo_name": repo_name,
+        "milestone_id": milestone_id,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+    }
+    with _engine().begin() as conn:
+        row = conn.execute(sql, params).mappings().first()
+    return None if row is None else _milestone_review(row)
+
+
+def list_milestone_reviews(user_id: str) -> list[dict[str, Any]]:
+    """Return every milestone review of the account, finished or not, oldest first."""
+    sql = text(
+        f"SELECT {_MILESTONE_REVIEW_COLUMNS} FROM lachesis_milestone_reviews "
+        "WHERE user_id = :user_id ORDER BY started_at, id"
+    )
+    with _engine().connect() as conn:
+        rows = conn.execute(sql, {"user_id": user_id}).mappings().all()
+    return [_milestone_review(row) for row in rows]
+
+
+def _milestone_review(row: Any) -> dict[str, Any]:
+    return {**row, "tokens_in": int(row["tokens_in"]), "tokens_out": int(row["tokens_out"])}
+
+
+def list_review_candidates(user_id: str) -> list[dict[str, Any]]:
+    """Return every milestone of the account that is started and not dropped, with its spec
+    changes: the milestones a review may fall due on, unless they are done."""
+    sql = text(
+        f"""
+        SELECT m.id, m.repo_name, m.title, {_MILESTONE_SPEC_CHANGES}
+        FROM lachesis_milestones m
+        WHERE m.user_id = :user_id
+          AND m.started_at IS NOT NULL AND m.dropped_at IS NULL
+        ORDER BY m.repo_name, m.id
+        """
+    )
+    with _engine().connect() as conn:
+        return [dict(row) for row in conn.execute(sql, {"user_id": user_id}).mappings().all()]
 
 
 # ---------------------------------------------------------------------------

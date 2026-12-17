@@ -19,6 +19,7 @@ from .audits import audit_history
 from .estimates import Price, _capability, factory_history, price_per_point
 from .experiments import experiment_view
 from .fuel import RESERVE_PERCENT, accounts_status, fuel_status, read
+from .milestones import review_history
 from .repos import _require_user_id, normalize_repo
 from .requirements import _NEEDS_AUTHOR_LABEL, _SPRINT, _backlog_order, _sprint_start
 from .scorecard import closed_issues
@@ -250,6 +251,31 @@ def plan_audits(due: list[dict[str, Any]], left_tokens: int) -> tuple[list[dict[
     return planned, not_planned
 
 
+def plan_reviews(due: list[dict[str, Any]], left_tokens: int) -> tuple[list[dict[str, Any]], int]:
+    """Walk the *due* milestone reviews in order, planning each whose estimate fits what is
+    left, as :func:`plan_sprint` does issues: one with no estimate fits while any budget is
+    left, or the first review could never be planned. A planned review names its
+    ``milestone_review``."""
+    planned: list[dict[str, Any]] = []
+    not_planned = 0
+    for review in due:
+        estimate = review["estimate_tokens"]
+        if not fits(estimate, left_tokens):
+            not_planned += 1
+            continue
+        left_tokens -= estimate or 0
+        planned.append(
+            {
+                "repo": review["repo"],
+                "milestone_review": review["milestone"],
+                "title": review["title"],
+                "estimate_tokens": estimate,
+                "confidence": review["confidence"],
+            }
+        )
+    return planned, not_planned
+
+
 def _planned_tokens(plan: list[dict[str, Any]]) -> int:
     return sum(item["estimate_tokens"] or 0 for item in plan)
 
@@ -264,11 +290,13 @@ def plan_with_improvement(
     due_audits: list[dict[str, Any]] | None = None,
     trial_issues: set[tuple[str, int]] | None = None,
     trial_tokens: int = 0,
+    due_reviews: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Plan the *trial_issues* among *entries* first, within *trial_tokens* of what is
     left, marked ``trial``; then the *improvement_issues*, within *improvement_tokens*,
-    marked ``improvement``; then the *due_audits*, which the factory draws alongside
-    issues rather than after them; then the ordinary backlog in what remains.
+    marked ``improvement``; then the *due_audits* and the *due_reviews* of milestones,
+    which the factory draws alongside issues rather than after them; then the ordinary
+    backlog in what remains.
 
     A trial counts against the trial share even when it is improvement work too. One
     that does not fit the share is planned as the work it is, for a trusted model, as
@@ -295,10 +323,12 @@ def plan_with_improvement(
     )
     left_tokens -= _planned_tokens(improvement)
     audits, audits_not_planned = plan_audits(due_audits or [], left_tokens)
+    left_tokens -= _planned_tokens(audits)
+    reviews, reviews_not_planned = plan_reviews(due_reviews or [], left_tokens)
     ordinary, ordinary_not_planned = plan_sprint(
         [e for e in rest if (e["repo"], e["number"]) not in improvement_issues],
         estimates,
-        left_tokens - _planned_tokens(audits),
+        left_tokens - _planned_tokens(reviews),
         sizes,
     )
     return (
@@ -313,8 +343,9 @@ def plan_with_improvement(
         ]
         + [{**item, "improvement": True} for item in improvement]
         + audits
+        + reviews
         + ordinary,
-        improvement_not_planned + audits_not_planned + ordinary_not_planned,
+        improvement_not_planned + audits_not_planned + reviews_not_planned + ordinary_not_planned,
     )
 
 
@@ -357,12 +388,14 @@ _SPRINT_SECONDS = 25
 async def read_sprint() -> dict[str, Any]:
     """Return the current sprint: its dates, budget and the shares of it kept for trials
     and for improvement work, spending, the price of a point and the capacity in points it
-    gives, and the plan of issues and due audits.
+    gives, and the plan of issues, due audits and due milestone reviews.
 
     The call reads GitHub for at most ``_SPRINT_SECONDS`` seconds from when it starts:
-    a repository whose backlog, issues or audits it did not read by then is named in
-    ``unreadable``, like one that could not be read at all, and planned without."""
-    # The backlogs, the audits and the factory history read the same whole listings.
+    a repository whose backlog, issues, audits or milestone reviews it did not read by
+    then is named in ``unreadable``, like one that could not be read at all, and planned
+    without."""
+    # The backlogs, the audits, the milestone reviews and the factory history read the same
+    # whole listings.
     with github.sharing_listings():
         return await _read_sprint()
 
@@ -410,11 +443,24 @@ async def _read_sprint() -> dict[str, Any]:
             )
             return {"due": [], "unreadable": repos}
 
+    async def reviews_in_time() -> dict[str, Any]:
+        try:
+            async with asyncio.timeout_at(deadline):
+                return await review_history(user_id)
+        except Exception as exc:
+            logger.warning(
+                "read_sprint: could not read the milestone reviews after %.1fs error=%r",
+                asyncio.get_running_loop().time() - started,
+                exc,
+            )
+            return {"due": [], "unreadable": repos}
+
     # Repositories are read concurrently and against one deadline: what is not read by then
     # is named unreadable, not waited for.
-    orders, audits, closed, (history, unlisted) = await asyncio.gather(
+    orders, audits, reviews, closed, (history, unlisted) = await asyncio.gather(
         asyncio.gather(*(backlog(repo) for repo in repos)),
         audits_in_time(),
+        reviews_in_time(),
         closed_issues(runs, deadline),
         factory_history(user_id, deadline),
     )
@@ -459,6 +505,7 @@ async def _read_sprint() -> dict[str, Any]:
             settings.claude_usd_per_million_tokens,
         ),
         trials["left_tokens"],
+        reviews["due"],
     )
     price = price_per_point(history)
     return {
@@ -475,7 +522,9 @@ async def _read_sprint() -> dict[str, Any]:
         "planned_points": sum(item.get("size") or 0 for item in plan if not item.get("split")),
         "not_planned": not_planned,
         "unreadable": list(
-            dict.fromkeys([*unreadable, *unlisted, *audits["unreadable"], *unclosed])
+            dict.fromkeys(
+                [*unreadable, *unlisted, *audits["unreadable"], *reviews["unreadable"], *unclosed]
+            )
         ),
     }
 

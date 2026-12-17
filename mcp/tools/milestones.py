@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 import httpx
@@ -14,7 +15,9 @@ import notify
 from derive import landed
 from spec_reference import SpecReference
 
-from .repos import _require_user_id
+from .audits import _merged_since
+from .estimates import estimate_milestone_review
+from .repos import _require_user_id, normalize_repo
 from .requirements import _resolve_repo
 from .specs import (
     SpecProgress,
@@ -212,6 +215,14 @@ def _require_milestone(user_id: str, repo: str, milestone: int) -> dict[str, Any
     if row is None:
         raise ValueError(f"Milestone {milestone} not found in {repo}")
     return row
+
+
+def _require_started(milestone: dict[str, Any]) -> None:
+    if not _is_started(milestone):
+        state = "dropped" if milestone["dropped_at"] is not None else "planned"
+        raise ValueError(
+            f"Milestone {milestone['id']} is {state}; only a started milestone is reviewed"
+        )
 
 
 def _check_spec_change(repo: str, spec_change: int, entries: Entries) -> None:
@@ -419,9 +430,7 @@ async def review_milestone(repo: str, milestone: int) -> dict[str, Any]:
     user_id = _require_user_id()
     repo = await _resolve_repo(repo, require_registered=True)
     row = _require_milestone(user_id, repo, milestone)
-    if not _is_started(row):
-        state = "dropped" if row["dropped_at"] is not None else "planned"
-        raise ValueError(f"Milestone {milestone} is {state}; only a started milestone is reviewed")
+    _require_started(row)
     progress = await read_spec_progress(repo)
     entries = _entries_of(progress)
     view = await _view(user_id, repo, row, entries)
@@ -465,3 +474,209 @@ async def review_milestone(repo: str, milestone: int) -> dict[str, Any]:
         },
         "unreadable": [number for number in spec_changes if number in unreadable],
     }
+
+
+# A review started and not yet recorded is not offered again for this long, so two agents do
+# not take the same review; one whose run died is offered again once it has passed.
+_REVIEW_HOLD = timedelta(hours=24)
+
+
+def _merged_since_review(
+    spec_changes: list[int], last_reviewed: datetime | None, listing: list[github.IssueSummary]
+) -> int:
+    """The *spec_changes* that *listing* shows merged after *last_reviewed* (any merged when
+    it is None): a milestone with any is due for review."""
+    return _merged_since(
+        [item for item in listing if item["number"] in spec_changes], last_reviewed
+    )
+
+
+async def _listing(repo: str) -> list[github.IssueSummary] | None:
+    """*repo*'s whole listing, ``None`` when it cannot be read."""
+    try:
+        return await github.list_all_issues(repo)
+    except Exception as exc:
+        logger.warning("review_history: could not read %s error=%r", repo, exc)
+        return None
+
+
+async def _done(repo: str, candidates: list[dict[str, Any]]) -> set[int] | None:
+    """The ids of *candidates* in *repo* that are done, derived from the work as every read
+    of a milestone derives it; ``None`` when the work cannot be read."""
+    try:
+        entries = await _entries(repo)
+        derived = await asyncio.gather(
+            *(derive_milestone_state(repo, c["spec_changes"], entries) for c in candidates)
+        )
+    except Exception as exc:
+        logger.warning("review_history: could not derive the milestones of %s error=%r", repo, exc)
+        return None
+    return {c["id"] for c, d in zip(candidates, derived, strict=True) if d.state == "done"}
+
+
+def _in_progress(reviews: list[dict[str, Any]], now: datetime) -> dict[int, datetime]:
+    """When each milestone's latest review started, among *reviews* in any order, for
+    those not yet recorded that started within ``_REVIEW_HOLD`` of *now*."""
+    by_start = sorted(reviews, key=lambda review: (review["started_at"], review["id"]))
+    latest = {review["milestone_id"]: review for review in by_start}
+    return {
+        milestone: review["started_at"]
+        for milestone, review in latest.items()
+        if review["reviewed_at"] is None and review["started_at"] > now - _REVIEW_HOLD
+    }
+
+
+async def review_history(user_id: str) -> dict[str, Any]:
+    """The milestones due for review across the registered repositories, in order, each
+    with its estimate: most spec changes merged since the last review first, then one never
+    reviewed, then the oldest review. A done milestone is never due. ``in_progress`` names
+    the milestones whose review started within ``_REVIEW_HOLD`` and is not yet recorded;
+    ``unreadable`` names the repositories whose listing or milestones could not be read."""
+    registered = {normalize_repo(row["repo_name"]) for row in db.list_repos(user_id)}
+    candidates = [
+        candidate
+        for candidate in db.list_review_candidates(user_id)
+        if normalize_repo(candidate["repo_name"]) in registered
+    ]
+    reviews = db.list_milestone_reviews(user_id)
+    last_reviewed: dict[int, datetime] = {}
+    for review in reviews:
+        if review["reviewed_at"] is not None:
+            milestone = review["milestone_id"]
+            last_reviewed[milestone] = max(
+                review["reviewed_at"], last_reviewed.get(milestone, review["reviewed_at"])
+            )
+    repos = sorted({normalize_repo(candidate["repo_name"]) for candidate in candidates})
+    listings = dict(zip(repos, await asyncio.gather(*map(_listing, repos)), strict=True))
+    merged: dict[str, list[tuple[dict[str, Any], int]]] = {}
+    for candidate in candidates:
+        repo = normalize_repo(candidate["repo_name"])
+        listing = listings[repo]
+        if listing is None:
+            continue
+        count = _merged_since_review(
+            candidate["spec_changes"], last_reviewed.get(candidate["id"]), listing
+        )
+        if count:
+            merged.setdefault(repo, []).append((candidate, count))
+    done = dict(
+        zip(
+            merged,
+            await asyncio.gather(
+                *(_done(repo, [c for c, _ in pairs]) for repo, pairs in merged.items())
+            ),
+            strict=True,
+        )
+    )
+    estimate = estimate_milestone_review(
+        [review for review in reviews if review["reviewed_at"] is not None]
+    )
+    epoch = datetime.min.replace(tzinfo=UTC)
+    due: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    for repo, pairs in merged.items():
+        finished = done[repo]
+        if finished is None:
+            continue
+        for candidate, count in pairs:
+            if candidate["id"] in finished:
+                continue
+            last = last_reviewed.get(candidate["id"])
+            due.append(
+                (
+                    (-count, last is not None, last or epoch, repo, candidate["id"]),
+                    {
+                        "repo": repo,
+                        "milestone": candidate["id"],
+                        "title": candidate["title"],
+                        "merged_since": count,
+                        "last_reviewed_at": last.isoformat() if last else None,
+                        **estimate,
+                    },
+                )
+            )
+    due.sort(key=lambda entry: entry[0])
+    return {
+        "due": [entry for _, entry in due],
+        "in_progress": sorted(_in_progress(reviews, datetime.now(UTC))),
+        "unreadable": [
+            repo for repo in repos if listings[repo] is None or done.get(repo, set()) is None
+        ],
+    }
+
+
+async def next_milestone_review(
+    user_id: str, repo: str | None, budget: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The first milestone due for review, in *repo* when one is named, that may start now:
+    never one whose review is in progress.
+
+    With a sprint *budget*, reviews are drawn as issues other than security work are: only
+    within pace, and only when the estimate fits the budget left.
+    """
+    # sprints imports this module, so it cannot be imported at the top.
+    from .sprints import fits
+
+    if budget is not None and budget["within_pace"] is False:
+        return None
+    history = await review_history(user_id)
+    busy = set(history["in_progress"])
+    for review in history["due"]:
+        if review["milestone"] in busy:
+            continue
+        if repo is not None and review["repo"] != repo:
+            continue
+        if budget is not None and not fits(review["estimate_tokens"], budget["left_tokens"]):
+            continue
+        return review
+    return None
+
+
+def _review_view(review: dict[str, Any]) -> dict[str, Any]:
+    reviewed_at = review["reviewed_at"]
+    return {
+        **review,
+        "started_at": review["started_at"].isoformat(),
+        "reviewed_at": reviewed_at.isoformat() if reviewed_at is not None else None,
+    }
+
+
+async def start_milestone_review(repo: str, milestone: int) -> dict[str, Any]:
+    """Record that a review of started *milestone* in *repo* starts now, so the factory is
+    not offered it again for ``_REVIEW_HOLD`` unless it is recorded first.
+
+    Refused while a review of it that started within that time is not yet recorded.
+    """
+    user_id = _require_user_id()
+    repo = await _resolve_repo(repo, require_registered=True)
+    row = _require_milestone(user_id, repo, milestone)
+    _require_started(row)
+    started = _in_progress(db.list_milestone_reviews(user_id), datetime.now(UTC)).get(milestone)
+    if started is not None:
+        raise ValueError(
+            f"A review of milestone {milestone} started at {started.isoformat()} and is not "
+            "recorded yet: finish it with report_milestone_review."
+        )
+    return _review_view(db.start_milestone_review(user_id, repo, milestone))
+
+
+async def report_milestone_review(
+    repo: str, milestone: int, tokens_in: int = 0, tokens_out: int = 0
+) -> dict[str, Any]:
+    """Record that the started review of *milestone* in *repo* finished, with the tokens it
+    used: the milestone is not due again until another of its spec changes merges.
+
+    Refused when no review of it was started and left unrecorded.
+    """
+    if tokens_in < 0 or tokens_out < 0:
+        raise ValueError("tokens must not be negative")
+    user_id = _require_user_id()
+    repo = await _resolve_repo(repo, require_registered=True)
+    row = _require_milestone(user_id, repo, milestone)
+    _require_started(row)
+    review = db.finish_milestone_review(user_id, repo, milestone, tokens_in, tokens_out)
+    if review is None:
+        raise ValueError(
+            f"No review of milestone {milestone} is in progress: start it with "
+            "start_milestone_review."
+        )
+    return _review_view(review)

@@ -498,6 +498,13 @@ def _no_audit_to_offer():
 
 
 @pytest.fixture(autouse=True)
+def _no_milestone_review_to_offer():
+    """Milestone reviews offered with the next issue are covered in test_milestones.py."""
+    with patch("tools.milestones.next_milestone_review", AsyncMock(return_value=None)):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def _nobody_waiting_on_the_author():
     """Questions waiting on the author are covered in test_progress_reporting.py."""
     with patch("tools.requirements.github.list_waiting_issues", AsyncMock(return_value=[])):
@@ -3971,6 +3978,29 @@ async def test_next_issue_still_offers_the_issue_when_the_audits_cannot_be_read(
     assert result["reason"] == "selected"
     assert result["issue"]["number"] == 1
     assert "audit" not in result
+
+
+async def test_next_issue_still_offers_the_issue_when_the_milestone_reviews_cannot_be_read(
+    httpx_mock: HTTPXMock, set_user_id: str
+) -> None:
+    """A failure reading the due milestone reviews costs the offer its review, never its
+    issue."""
+    _mock_open_issues(httpx_mock, [1])
+    _mock_blocked_by(httpx_mock, 1, [])
+    fake = _FakeBacklog([])
+
+    with (
+        _patch_backlog(fake),
+        patch(
+            "tools.milestones.next_milestone_review",
+            AsyncMock(side_effect=RuntimeError("down")),
+        ),
+    ):
+        result = await next_issue("owner/repo")
+
+    assert result["reason"] == "selected"
+    assert result["issue"]["number"] == 1
+    assert "milestone_review" not in result
 
 
 async def test_next_issue_returns_the_offered_issues_notes_oldest_first(
