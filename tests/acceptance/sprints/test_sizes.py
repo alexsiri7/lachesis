@@ -254,8 +254,8 @@ async def test_points_planned_against_delivered(lachesis: Lachesis) -> None:
 @scenario("sprints", "Size misjudged")
 async def test_size_misjudged(lachesis: Lachesis) -> None:
     repo = await Repo(lachesis).register()
-    await _history(repo, issues=range(10, 15), size=1, tokens=4)  # 4 per point
     await _new_sprint(lachesis, first=True)
+    await _history(repo, issues=range(10, 15), size=1, tokens=4)  # 4 per point
     repo.open(40)
     await repo.size(40, 2)
     estimate = await _ok(
@@ -275,8 +275,8 @@ async def test_size_misjudged(lachesis: Lachesis) -> None:
 @scenario("sprints", "Repeated estimate miss")
 async def test_repeated_estimate_miss(lachesis: Lachesis) -> None:
     repo = await Repo(lachesis).register()
-    await _history(repo, issues=range(10, 15), size=1, tokens=4)
     await _new_sprint(lachesis, first=True)
+    await _history(repo, issues=range(10, 15), size=1, tokens=4)
     repo.open(40, 41, 42)
     for number in (40, 41, 42):
         await repo.size(number, 2)
