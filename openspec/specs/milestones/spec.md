@@ -2,7 +2,7 @@
 
 ## Purpose
 
-A milestone is the slice of a project the author wants delivered next. It groups spec changes, and it is done only when everything in them is live in production. The author creates milestones and reads their reports; the factory owns them. An unattended milestone owner reviews each active milestone on a schedule, creates the work its spec changes need, checks that nothing has been dropped, asks the author only when it meets a decision, and reports when the milestone is done.
+A milestone is the slice of a project the author wants delivered next. It groups spec changes, and it is done only when everything in them is live in production. The author creates milestones and reads their reports; the factory owns them. An unattended milestone owner reviews an active milestone whenever a spec change in it has merged since its last review, creates the work its spec changes need, checks that nothing has been dropped, asks the author only when it meets a decision, and reports when the milestone is done.
 
 ## Requirements
 
@@ -49,14 +49,45 @@ The system SHALL review an active milestone and return its gaps: requirements ad
 - WHEN the milestone is reviewed
 - THEN the gaps name that issue
 
+### Requirement: A milestone review falls due when its work merges
+
+A started milestone that is neither dropped nor done SHALL be due for review when a spec change in it has merged since its last recorded review, or has merged and the milestone was never reviewed. Finishing a review SHALL record it, so the milestone is not due again until another of its spec changes merges. Whether a milestone is due SHALL be derived on every read, never stored.
+
+#### Scenario: Review due after a merge
+- GIVEN an active milestone whose spec change 170 merged after its last review
+- WHEN the sprint is planned
+- THEN the plan includes the milestone's review
+
+#### Scenario: No merge, no review
+- GIVEN an active milestone none of whose spec changes has merged
+- WHEN the sprint is planned
+- THEN the plan does not include its review
+
+#### Scenario: Review recorded
+- GIVEN a milestone due for review
+- WHEN its review is recorded
+- THEN the sprint no longer plans it
+- AND the factory is no longer offered it
+
+### Requirement: Due milestone reviews are planned into the sprint
+
+Due milestone reviews SHALL be planned into the sprint alongside issues and due audits, each estimated from the tokens past reviews used, marked low confidence until there are five, and SHALL be offered to the factory as due audits are, within the sprint budget and pace.
+
+#### Scenario: Due review offered
+- GIVEN a milestone due for review
+- AND room in the sprint budget
+- WHEN the factory draws its next work
+- THEN it is offered the milestone's review
+
 ### Requirement: The factory owns the milestone
 
-The agent guidance for unattended agents SHALL describe the milestone owner: on each scheduled run it reviews every active milestone, creates issues for requirements without work, opens spec-gap issues for work closed without merging, asks a question for any gap it cannot close without the author, and adds a progress note to the milestone. The milestone owner SHALL NOT edit the spec.
+The agent guidance for unattended agents SHALL describe the milestone owner: it reviews a milestone when the factory is offered its review, creates issues for requirements without work, opens spec-gap issues for work closed without merging, asks a question for any gap it cannot close without the author, adds a progress note to the milestone, and records the review. The guidance SHALL NOT ask for a scheduled run. The milestone owner SHALL NOT edit the spec.
 
 #### Scenario: Owner guidance
 - GIVEN an unattended agent
 - WHEN it reads the agent guidance
 - THEN the milestone owner workflow is included
+- AND it says a review starts when the factory is offered it, not on a schedule
 
 ### Requirement: Done is reported once
 
