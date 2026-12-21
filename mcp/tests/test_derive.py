@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from itertools import product
+
 import frontmatter
+import pytest
 
 from derive import (
+    ActivityFailure,
     BlockerFacts,
     CheckFacts,
     IssueFacts,
     PullFacts,
     derive,
+    landed,
     linked_issue_numbers,
 )
 
@@ -349,6 +354,51 @@ def test_derive_ignores_a_repo_failure_for_an_issue_that_came_back() -> None:
 
     assert result["source"] == "issues"
     assert result["unavailable_cause"] is None
+
+
+@pytest.mark.parametrize("failure", ["rate_limited", "inaccessible", "transient"])
+def test_derive_reports_unavailable_when_a_failure_left_one_issue_unread(
+    failure: ActivityFailure,
+) -> None:
+    """The unread issue may be the one still open, so the landed one settles nothing."""
+    facts = _facts(_issue(1, state="CLOSED", closed_by_commit=True))
+
+    result = derive("in-progress", [1, 2], facts, on_pr_branch=False, failure=failure)
+
+    assert result["status"] is None
+    assert result["source"] == "unavailable"
+    assert result["unavailable_cause"] == failure
+    assert result["landed_at"] is None
+
+
+def test_derive_is_done_exactly_when_every_issue_was_read_and_landed() -> None:
+    """Checked over every pair of small issue states, read, deleted or left unread."""
+    pull_lists: list[list[PullFacts]] = [
+        [],
+        [_pull(state="OPEN")],
+        [_pull(state="CLOSED")],
+        [_pull(state="MERGED", merged=True, merged_at="2026-08-20T10:00:00Z")],
+    ]
+    shapes = [("OPEN", False), ("CLOSED", False), ("CLOSED", True)]
+    failures: list[ActivityFailure | None] = [None, "transient"]
+
+    def choices(number: int) -> list[IssueFacts | None]:
+        return [None] + [
+            _issue(number, state=state, closed_by_commit=by_commit, pulls=pulls)
+            for (state, by_commit), pulls in product(shapes, pull_lists)
+        ]
+
+    for first, second, failure in product(choices(1), choices(2), failures):
+        read = [issue for issue in (first, second) if issue is not None]
+        result = derive("idea", [1, 2], _facts(*read), on_pr_branch=False, failure=failure)
+
+        all_accounted_for = len(read) == 2 or (failure is None and bool(read))
+        all_landed = all(issue["state"] == "CLOSED" and landed(issue) for issue in read)
+        assert (result["status"] == "done") == (all_accounted_for and all_landed), (
+            first,
+            second,
+            failure,
+        )
 
 
 def test_derive_uses_the_issues_that_do_exist() -> None:

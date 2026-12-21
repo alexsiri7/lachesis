@@ -239,10 +239,13 @@ def derive(
 
     *facts* holds every issue that was read and is routinely partial: *failure*
     names what went wrong reading the rest, and a requirement whose own issues
-    came back derives normally regardless of it.  Issues absent from *facts*
-    without a *failure* have been deleted or transferred, so a requirement whose
-    issues are all missing reports as unreadable rather than as untouched work,
-    and ``unavailable_cause`` says which of the two happened.
+    came back derives normally regardless of it.  One with an issue the *failure*
+    may have left unread is unreadable as a whole: the unread issue could be the
+    one still open, and calling the rest done would announce a landing that has
+    not happened.  Issues absent from *facts* without a *failure* have been
+    deleted or transferred, so they are passed over while any other remains, and
+    a requirement whose issues are all missing reports as unreadable rather than
+    as untouched work.  ``unavailable_cause`` says which of the two happened.
 
     Only ``idea``, ``in-progress`` and ``done`` are ever derived.  ``draft`` and
     ``planned`` are author bookkeeping with no work-side signature, and
@@ -268,7 +271,7 @@ def derive(
         }
 
     issues = [facts[number] for number in numbers if number in facts]
-    if not issues:
+    if not issues or (failure is not None and len(issues) < len(numbers)):
         return {
             "status": None,
             "source": "unavailable",
@@ -338,8 +341,6 @@ def derive_spec_change(
     that left any of them unread makes the whole change unreadable.  Whether its
     scenarios pass is read separately, and holds it in progress until they do.
     """
-    if failure is not None and any(number not in facts for number in numbers):
-        facts = {}
     derived = derive(None, numbers, facts, on_pr_branch=state == "open", failure=failure)
     if derived["status"] == "done" and state != "merged":
         hold_in_progress(derived)
