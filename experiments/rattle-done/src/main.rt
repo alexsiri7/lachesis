@@ -1,0 +1,99 @@
+//! When is a requirement done? `is_done` is proved to follow the rule in `specs/Lib.antt`.
+//! Reading and printing around it are only proved memory safe.
+
+#![targets("x86_64-linux")]
+
+use std::io::{self, Read};
+use std::string::String;
+use std::vec::Vec;
+
+/// What is known of one issue that a requirement links.
+#[derive(Clone, Copy)]
+pub enum Issue {
+    /// GitHub failed, and this issue did not come back.
+    Unread,
+    /// GitHub answered, and the issue no longer exists.
+    Gone,
+    Found { closed: bool, by_commit: bool, merged: bool },
+}
+
+/// Done exactly when some issue has landed, and every issue has landed or is gone.
+#[total]
+pub fn is_done(issues: &[Issue]) -> bool
+    ensures { result ≡ true ↔ specs.SomeLanded issues.now × specs.AllLandedOrGone issues.now }
+{
+    let mut any_landed = false;
+    for &issue in issues {
+        match issue {
+            Issue::Unread => return false,
+            Issue::Gone => {}
+            Issue::Found { closed, by_commit, merged } => {
+                if !(closed && (by_commit || merged)) {
+                    return false;
+                }
+                any_landed = true;
+            }
+        }
+    }
+    any_landed
+}
+
+fn parse_bit(byte: u8) -> Option<bool> {
+    match byte {
+        b'0' => Some(false),
+        b'1' => Some(true),
+        _ => None,
+    }
+}
+
+fn parse_word(word: &[u8]) -> Option<Issue> {
+    match word {
+        [b'U'] => Some(Issue::Unread),
+        [b'G'] => Some(Issue::Gone),
+        [b'F', closed, by_commit, merged] => Some(Issue::Found {
+            closed: parse_bit(*closed)?,
+            by_commit: parse_bit(*by_commit)?,
+            merged: parse_bit(*merged)?,
+        }),
+        _ => None,
+    }
+}
+
+fn parse_line(line: &str) -> Option<Vec<Issue>> {
+    let mut issues = Vec::new();
+    if !line.is_empty() {
+        for word in line.split(' ') {
+            issues.push(parse_word(word.as_bytes())?);
+        }
+    }
+    Some(issues)
+}
+
+fn answer(text: &str) -> Option<String> {
+    let mut output = String::new();
+    if !text.is_empty() {
+        for line in text.strip_suffix('\n').unwrap_or(text).split('\n') {
+            let issues = parse_line(line)?;
+            output.push_str(if is_done(issues.as_slice()) { "1\n" } else { "0\n" });
+        }
+    }
+    Some(output)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut text = String::new();
+    if io::stdin().read_to_string(&mut text).is_err() {
+        return 2;
+    }
+    match answer(text.as_str()) {
+        Some(output) => {
+            print!("{output}");
+            0
+        }
+        None => {
+            eprintln!("malformed input");
+            2
+        }
+    }
+}

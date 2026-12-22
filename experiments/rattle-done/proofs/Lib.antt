@@ -1,0 +1,46 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Examples
+pub mod Rule
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Rattle.done.crate.needs use
+    is_done-loop-issue-preserved-goal, is_done-returns-else-closed-goal, is_done-returns-in-Unread-goal
+from Rattle.done.crate.proofs.Rule use
+    found_not_gone, not_all_bits, settled, step, unread_not_gone, unread_not_landed
+from RattleGenerated.Prelude use inl, inr
+from std.Path use refl
+
+pub is_done-returns-in-Unread {𝓁} : is_done-returns-in-Unread-goal {𝓁}
+is_done-returns-in-Unread known =
+    let x = known.in-Some.field-0.now in
+    settled known.loop-issue.any_landed x known.borrow-next.new known.loop-issue.issue-iterator
+      grind known.loop-issue.invariant
+      (unread_not_landed x known.in-Unread.is) (unread_not_gone x known.in-Unread.is)
+
+pub is_done-returns-else-closed {𝓁} : is_done-returns-else-closed-goal {𝓁}
+is_done-returns-else-closed known =
+    let x = known.in-Some.field-0.now in
+    settled known.loop-issue.any_landed x known.borrow-next.new known.loop-issue.issue-iterator
+      grind known.loop-issue.invariant
+      (not_all_bits x _ _ _ known.in-Found.is (elim known.not-then-closed.branch [
+        | inl way ↦ inl way.if-closed.is
+        | inr way ↦ inr (way.if-by_commit.is, way.if-merged.is)
+      ]))
+      (found_not_gone x _ _ _ known.in-Found.is)
+
+pub is_done-loop-issue-preserved {𝓁} : is_done-loop-issue-preserved-goal {𝓁}
+is_done-loop-issue-preserved known =
+    let x = known.in-Some.field-0.now in
+    step known.loop-issue.any_landed known.match-issue.any_landed x known.borrow-next.new
+      known.loop-issue.issue-iterator grind known.loop-issue.invariant
+      (elim known.match-issue.branch [
+        | inl way ↦ inl (way.in-Gone.is, way.any_landed-is)
+        | inr way ↦ inr ((way.in-Found.closed, way.in-Found.by_commit, way.in-Found.merged,
+            way.in-Found.is, way.if-closed.is,
+            elim way.after-if-by_commit.branch [
+              | inl commit ↦ inl commit.if-by_commit.is
+              | inr merge ↦ inr merge.if-merged.is
+            ]), way.any_landed-is)
+      ])

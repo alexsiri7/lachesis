@@ -33,3 +33,19 @@ makes the program exit with a status other than 0.
 
 `python compare.py --self-test` runs the comparison against a plain Python copy of the rule, which
 needs no Rattle.
+
+## Running the proof
+
+`src/main.rt` has the program, and `is_done` carries the contract. `specs/Lib.antt` states the rule,
+and `proofs/` proves that `is_done` follows it. Reading and printing are proved memory safe, not
+correct, and nothing here proves the Python, which `compare.py` only tests.
+
+You need [Bazelisk](https://github.com/bazelbuild/bazelisk) installed as `bazel`, and Rattle's
+repository cloned as `rattle` beside this one, at commit `3237c14`, with its compiler built as its
+README says. `MODULE.bazel` has that path. Then, from this folder:
+
+    bazel build //:done
+    python compare.py bazel-bin/done
+
+The build fails unless every proof checks. The first one also proves Rattle's standard library, which
+takes several minutes and up to 23 GB of memory with 8 threads.

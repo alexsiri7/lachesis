@@ -1,0 +1,105 @@
+-- What reading one more issue does to the rule in specs/Lib.antt.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.done.specs use AllLandedOrGone, Landed, Links, SomeLanded
+from Rattle.done.types use Found, Gone, Issue, Unread
+from RattleGenerated.Prelude use Bool, List, Some, [], false, inl, inr, true, ◌≡◌, ◌⊎◌, ◌↔◌, ◌∷◌
+from std.Path use refl, subst, sym
+
+-- The rule for a list of which only `rest` is still to be read, where `any` says if one before it landed.
+abbrev pub RestDone : Bool → List Issue → Type 0
+RestDone any rest = ((any ≡ true) ⊎ SomeLanded rest) × AllLandedOrGone rest
+
+some_cases : (x : Issue) (rest : List Issue) → SomeLanded (x ∷ rest) → Landed x ⊎ SomeLanded rest
+some_cases x rest (issue, (zero, at), landed) =
+    let same : issue ≡ x = cc in inl (subst Landed same landed)
+some_cases x rest (issue, (suc i, at), landed) = inr (issue, (i, at), landed)
+
+all_cons : (x : Issue) (rest : List Issue)
+    → Landed x ⊎ (x ≡ Gone) → AllLandedOrGone rest → AllLandedOrGone (x ∷ rest)
+all_cons x rest head tail issue (zero, at) =
+    let same : x ≡ issue = cc in subst (λ it. Landed it ⊎ (it ≡ Gone)) same head
+all_cons x rest head tail issue (suc i, at) = tail issue (i, at)
+
+all_tail : (x : Issue) (rest : List Issue) → AllLandedOrGone (x ∷ rest) → AllLandedOrGone rest
+all_tail x rest all issue (i, at) = all issue (suc i, at)
+
+some_tail : (x : Issue) (rest : List Issue) → SomeLanded rest → SomeLanded (x ∷ rest)
+some_tail x rest (issue, (i, at), landed) = (issue, (suc i, at), landed)
+
+gone_not_landed : (x : Issue) → x ≡ Gone → Landed x → ⊥
+gone_not_landed x gone (_, _, _, found, _, _) = absurd cc
+
+pub at_start : (xs : List Issue) → RestDone false xs ↔ (SomeLanded xs × AllLandedOrGone xs)
+at_start xs = (λ (some, all). (elim some [ inl wrong ↦ absurd (cc only wrong) | inr it ↦ it ], all),
+    λ (some, all). (inr some, all))
+
+none_landed : SomeLanded [] → ⊥
+none_landed (_, (_, at), _) = absurd cc
+
+pub at_end : (any : Bool) → RestDone any [] ↔ (any ≡ true)
+at_end any = (λ (some, _). elim some [ inl it ↦ it | inr none ↦ absurd (none_landed none) ],
+    λ it. (inl it, λ _ (_, at). absurd cc))
+
+pub after_gone : (any : Bool) (x : Issue) (rest : List Issue)
+    → x ≡ Gone → RestDone any (x ∷ rest) ↔ RestDone any rest
+after_gone any x rest gone =
+    (λ (some, all). (elim some [
+        | inl it ↦ inl it
+        | inr it ↦ elim (some_cases x rest it) [
+            | inl landed ↦ absurd (gone_not_landed x gone landed)
+            | inr later ↦ inr later
+          ]
+      ], all_tail x rest all),
+    λ (some, all). (elim some [ inl it ↦ inl it | inr it ↦ inr (some_tail x rest it) ],
+      all_cons x rest (inr gone) all))
+
+pub after_landed : (any : Bool) (x : Issue) (rest : List Issue)
+    → Landed x → RestDone any (x ∷ rest) ↔ RestDone true rest
+after_landed any x rest landed =
+    (λ (_, all). (inl refl, all_tail x rest all),
+    λ (_, all). (inr (x, (zero, refl), landed), all_cons x rest (inl landed) all))
+
+pub never_after : (any : Bool) (x : Issue) (rest : List Issue)
+    → (Landed x → ⊥) → (x ≡ Gone → ⊥) → RestDone any (x ∷ rest) → ⊥
+never_after any x rest not_landed not_gone (_, all) =
+    elim (all x (zero, refl)) [ inl it ↦ not_landed it | inr it ↦ not_gone it ]
+
+pub unread_not_landed : (x : Issue) → x ≡ Unread → Landed x → ⊥
+unread_not_landed x unread (_, _, _, found, _, _) = absurd cc
+
+pub unread_not_gone : (x : Issue) → x ≡ Unread → x ≡ Gone → ⊥
+unread_not_gone x unread gone = absurd cc
+
+pub found_not_gone : (x : Issue) (closed by_commit merged : Bool)
+    → x ≡ Found closed by_commit merged → x ≡ Gone → ⊥
+found_not_gone x _ _ _ found gone = absurd cc
+
+pub not_all_bits : (x : Issue) (closed by_commit merged : Bool)
+    → x ≡ Found closed by_commit merged
+    → (closed ≡ false) ⊎ ((by_commit ≡ false) × (merged ≡ false))
+    → Landed x → ⊥
+not_all_bits x _ _ _ found (inl not_closed) (_, _, _, found', closed, _) = absurd cc
+not_all_bits x _ _ _ found (inr (no_commit, no_merge)) (_, _, _, found', _, inl commit) = absurd cc
+not_all_bits x _ _ _ found (inr (no_commit, no_merge)) (_, _, _, found', _, inr merge) = absurd cc
+
+-- An issue that is neither landed nor gone settles the answer: not done.
+pub settled : (any : Bool) (x : Issue) (rest left : List Issue) {Done : Type 0}
+    → left ≡ x ∷ rest → RestDone any left ↔ Done → (Landed x → ⊥) → (x ≡ Gone → ⊥)
+    → (false ≡ true) ↔ Done
+settled any x rest left is (_, back) not_landed not_gone =
+    (λ wrong. absurd (cc only wrong),
+    λ done. absurd (never_after any x rest not_landed not_gone (subst (RestDone any) is (back done))))
+
+pub step : (any next : Bool) (x : Issue) (rest left : List Issue) {Done : Type 0}
+    → left ≡ x ∷ rest → RestDone any left ↔ Done
+    → ((x ≡ Gone) × (next ≡ any)) ⊎ (Landed x × (next ≡ true))
+    → RestDone next rest ↔ Done
+step any next x rest left is (forth, back) (inl (gone, same)) =
+    let (shorter, longer) = after_gone any x rest gone in
+    (λ it. forth (subst (RestDone any) (sym is) (longer (subst (λ a. RestDone a rest) same it))),
+    λ done. subst (λ a. RestDone a rest) (sym same) (shorter (subst (RestDone any) is (back done))))
+step any next x rest left is (forth, back) (inr (landed, same)) =
+    let (shorter, longer) = after_landed any x rest landed in
+    (λ it. forth (subst (RestDone any) (sym is) (longer (subst (λ a. RestDone a rest) same it))),
+    λ done. subst (λ a. RestDone a rest) (sym same) (shorter (subst (RestDone any) is (back done))))

@@ -1,0 +1,49 @@
+-- The rule in specs/Lib.antt on small lists, so a contract that says too little fails here.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.done.crate.proofs.Rule use at_end, never_after, not_all_bits, unread_not_gone, unread_not_landed
+from Rattle.done.specs use AllLandedOrGone, Landed, SomeLanded
+from Rattle.done.types use Found, Gone, Issue, Unread
+from RattleGenerated.Prelude use List, [], false, inl, inr, true, ◌≡◌, ◌⊎◌, ◌∷◌
+from std.Path use refl
+
+abbrev Done : List Issue → Type 0
+Done issues = SomeLanded issues × AllLandedOrGone issues
+
+abbrev landed_issue : Issue
+landed_issue = Found true true false
+
+it_landed : Landed landed_issue
+it_landed = (true, true, false, refl, refl, inl refl)
+
+-- Landed and gone together are done.
+all_fit : AllLandedOrGone [ landed_issue, Gone ]
+all_fit issue (zero, at) =
+    let same : issue ≡ landed_issue = cc in inl (true, true, false, same, refl, inl refl)
+all_fit issue (suc zero, at) = inr cc
+all_fit issue (suc (suc _), at) = absurd cc
+
+landed_and_gone : Done [ landed_issue, Gone ]
+landed_and_gone = ((landed_issue, (0, refl), it_landed), all_fit)
+
+-- An unread issue rules out done, whatever else landed.
+unread_blocks : Done [ landed_issue, Unread ] → ⊥
+unread_blocks (_, all) = elim (all Unread (1, refl)) [
+  | inl it ↦ unread_not_landed Unread refl it
+  | inr it ↦ unread_not_gone Unread refl it
+]
+
+-- Issues that are all gone aren't done, and nor are none.
+all_gone_is_not_done : Done [ Gone ] → ⊥
+all_gone_is_not_done ((_, (zero, at), (_, _, _, found, _, _)), _) = absurd cc
+all_gone_is_not_done ((_, (suc _, at), _), _) = absurd cc
+
+none_is_not_done : Done [] → ⊥
+none_is_not_done ((_, (_, at), _), _) = absurd cc
+
+-- A commit or a merge doesn't count while the issue is open.
+still_open_blocks : Done [ Found false true true ] → ⊥
+still_open_blocks (_, all) = elim (all _ (0, refl)) [
+  | inl it ↦ not_all_bits _ false true true refl (inl refl) it
+  | inr it ↦ absurd cc
+]

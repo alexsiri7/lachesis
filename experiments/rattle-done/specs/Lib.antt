@@ -1,0 +1,23 @@
+-- The rule: a requirement is done exactly when some linked issue has landed,
+-- and every linked issue has landed or is gone.
+
+from Prim.Native.Nat use ℕ
+from Rattle.done.types use Found, Gone, Issue
+from RattleGenerated.Prelude use List, Some, true, ◌≡◌, ◌⊎◌
+from native.List use get_elem?
+
+-- `issue` is in the list, at some position `i`.
+abbrev pub Links : List Issue → Issue → Type 0
+Links issues issue = (i : ℕ) × (get_elem? issues i ≡ Some issue)
+
+-- It was found closed, and a commit closed it or a linked pull request merged.
+abbrev pub Landed : Issue → Type 0
+Landed issue =
+    (closed by_commit merged : _) × (issue ≡ Found closed by_commit merged)
+    × (closed ≡ true) × ((by_commit ≡ true) ⊎ (merged ≡ true))
+
+abbrev pub SomeLanded : List Issue → Type 0
+SomeLanded issues = (issue : Issue) × Links issues issue × Landed issue
+
+abbrev pub AllLandedOrGone : List Issue → Type 0
+AllLandedOrGone issues = (issue : Issue) → Links issues issue → Landed issue ⊎ (issue ≡ Gone)
