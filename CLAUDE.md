@@ -35,6 +35,8 @@ mcp/               FastMCP app (mirrors kindred/mcp/)
   db.py            SQLAlchemy persistence layer (user identity, repo registry)
   web.py           Web dashboard route handlers and Jinja2 setup
   notify.py        Best-effort ntfy delivery (never raises into a caller)
+  proved.py        Asks bin/rules, the proved program: is a requirement done, up to which size is a model trusted. To change either rule, follow proved/README.md; the source is there, and CI cannot rebuild it
+  bin/rules        Built from proved/, with its checksum beside it
   landing.py       Detects landed requirements and spec changes on read, and fires their notification
   spec_reference.py Writes and parses the spec reference block at the end of an issue body
   unattended_merges.py Configures a repo so its pull requests merge without a human (auto-merge, branch deletion, no required approving review), returning what GitHub refused and whether the repo's plan lacks auto-merge (known, not refused: its pull requests are merged directly); register_repo, create_project and each start run it and record both, the refusals for get_dashboard's lachesis_faults
@@ -62,6 +64,7 @@ mcp/               FastMCP app (mirrors kindred/mcp/)
   Dockerfile
   pyproject.toml
   requirements.txt
+proved/             The two rules written and proved in Rattle, with how to change them
 tests/acceptance/   One acceptance test per spec scenario (see "Acceptance tests" below)
   harness/         The only route into the app: MCP over HTTP, GitHub and ntfy stubbed, a disposable Postgres
   coverage.yml     `enforce:` turns scenario-coverage gaps from a report into a failure

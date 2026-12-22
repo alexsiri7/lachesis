@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from auth import current_db_user_id
-from tools.scorecard import read_scorecard, report_run_outcome, scorecard, trust_level
+from proved import trust_level
+from tools.scorecard import read_scorecard, report_run_outcome, scorecard
 
 _REGISTERED = [{"id": "r1", "repo_name": "alexsiri7/lachesis", "created_at": "t"}]
 _REPO = "alexsiri7/lachesis"

@@ -50,6 +50,7 @@ extra_deny_paths:
   - "mcp/settings.py"      # reads every key, token and DSN from the environment
   - "mcp/github.py"        # GitHub token client
   - "mcp/notify.py"        # ntfy client
+  - "mcp/bin/*"            # prebuilt program run in production; a diff cannot show what it does
   - "mcp/alembic.ini"      # migration runner config
   - "mcp/alembic/env.py"   # migration DB connection (runs at deploy)
   - ".claude-plugin/*"     # Claude plugin marketplace shipped to agents

@@ -4,10 +4,10 @@ Two rules of Lachesis, written in [Rattle](https://github.com/anthropics/rattle)
 the code does what `specs/` says. The build fails unless every proof checks. The program built here
 is `mcp/bin/rules`.
 
-| Rule | Code | Stated in | Python with the same rule |
+| Rule | Code | Stated in | Used by |
 |---|---|---|---|
 | Is a requirement done? | `is_done` in `src/done.rt` | `specs/Done.antt` | `derive` in `mcp/derive.py` |
-| Up to which size is a model trusted? | `trust_level` in `src/trust.rt` | `specs/Trust.antt` | `trust_level` in `mcp/tools/scorecard.py` |
+| Up to which size is a model trusted? | `trust_level` in `src/trust.rt` | `specs/Trust.antt` | `scorecard` in `mcp/tools/scorecard.py` |
 
 What is proved:
 
@@ -16,8 +16,9 @@ What is proved:
 - `trust_level` always finishes, and gives what replaying the runs one by one gives. The size it
   gives is one of the seven, and fewer than 2 of the last 5 runs at sizes up to it failed.
 
-Reading requests and printing answers are only proved memory safe. Nothing here proves the Python:
-`compare.py` tests it.
+Reading requests and printing answers are only proved memory safe. `mcp/proved.py` runs the program
+and asks it, and nothing here proves that Python. `mcp/tests/test_proved.py` compares the program's
+answers with plain Python copies of both rules.
 
 ## Requests
 
@@ -25,7 +26,8 @@ The program reads one request per line, and answers each at once with one line, 
 ends. A malformed request gets no answer: the program prints a message to stderr and exits with 2.
 
 It is static, and needs Linux on an x86-64 processor with AVX2 (x86-64-v3). It doesn't check for
-one, so expect an illegal instruction to kill it on an older processor.
+one, so expect an illegal instruction to kill it on an older processor. `/ping` then fails, so
+Railway keeps the deployment that was already serving.
 
     done F101 G
     trust 3+ 5- 1+
@@ -47,23 +49,22 @@ You need Linux on x86-64, [Bazelisk](https://github.com/bazelbuild/bazelisk) ins
 and Rattle's repository cloned as `rattle` beside this one, at commit `3237c14`, with its compiler
 built as its README says. `MODULE.bazel` has that path. Then, from this folder:
 
-1. Edit the statement in `specs/` first, then the code in `src/`, and the Python.
+1. Edit the statement in `specs/` first, then the code in `src/`, and the plain copy
+   in `mcp/tests/test_proved.py`.
 2. Prove it, by editing `proofs/` until this passes:
 
        bazel build //:rules
 
    The first build also proves Rattle's standard library, which takes several minutes and up to 23 GB
    of memory with 8 threads. Never add `proved = False` to `BUILD.bazel` for a program you deploy.
-3. Compare it with the Python, whose packages are in `mcp/requirements.txt`:
-
-       python compare.py bazel-bin/rules
-
-   `python compare.py --self-test` compares plain Python copies of the rules instead, and needs no
-   Rattle. Change those copies too.
-4. Replace the program and its checksum:
+3. Replace the program and its checksum:
 
        install -m 755 bazel-bin/rules ../mcp/bin/rules
        (cd ../mcp/bin && sha256sum rules > rules.sha256)
+
+4. Run the tests, from `mcp/`:
+
+       pytest tests/test_proved.py
 
 To check that `mcp/bin/rules` was built from this source, build it and compare the checksum: the
 same source gives the same bytes.
