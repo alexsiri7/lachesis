@@ -1,0 +1,153 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Done
+mod Examples
+pub mod Trust
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+from Prim.Native.Nat use ◌+◌, ◌<◌
+from Rattle.rules.crate.needs use
+    done-is_done-loop-issue-preserved-goal, done-is_done-returns-else-closed-goal, done-is_done-returns-in-Unread-goal,
+    trust-five_clean-loop-left-init-goal, trust-five_clean-loop-left-preserved-goal,
+    trust-five_clean-returns-then-not-clean-goal, trust-holds-loop-left-init-goal,
+    trust-holds-loop-left-preserved-goal, trust-trust_level-loop-end-preserved-goal,
+    trust-trust_level-returns-clause-window_holds-goal
+from Rattle.rules.crate.proofs.Done use
+    found_not_gone, not_all_bits, settled, step, unread_not_gone, unread_not_landed
+from Rattle.rules.crate.proofs.Trust use
+    Clean, Counted, after_turn, clean_failed, clean_first, clean_fits, clean_other,
+    counted_first, counted_fits, counted_other, newest, newest_all, newest_read
+from Rattle.rules.specs use holds, reverse
+from Rattle.rules.types use trust-Run as Run
+from RattleGenerated.Prelude use cond, false, inl, inr, leb, true, ◌≡◌
+from native.Bool use leb-eq-false_iff, leb-eq-true_iff, ltb-eq-true_iff
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub done-is_done-returns-in-Unread {𝓁} : done-is_done-returns-in-Unread-goal {𝓁}
+done-is_done-returns-in-Unread known =
+    let x = known.in-Some.field-0.now in
+    settled known.loop-issue.any_landed x known.borrow-next.new known.loop-issue.issue-iterator
+      grind known.loop-issue.invariant
+      (unread_not_landed x known.in-Unread.is) (unread_not_gone x known.in-Unread.is)
+
+pub done-is_done-returns-else-closed {𝓁} : done-is_done-returns-else-closed-goal {𝓁}
+done-is_done-returns-else-closed known =
+    let x = known.in-Some.field-0.now in
+    settled known.loop-issue.any_landed x known.borrow-next.new known.loop-issue.issue-iterator
+      grind known.loop-issue.invariant
+      (not_all_bits x _ _ _ known.in-Found.is (elim known.not-then-closed.branch [
+        | inl way ↦ inl way.if-closed.is
+        | inr way ↦ inr (way.if-by_commit.is, way.if-merged.is)
+      ]))
+      (found_not_gone x _ _ _ known.in-Found.is)
+
+pub done-is_done-loop-issue-preserved {𝓁} : done-is_done-loop-issue-preserved-goal {𝓁}
+done-is_done-loop-issue-preserved known =
+    let x = known.in-Some.field-0.now in
+    step known.loop-issue.any_landed known.match-issue.any_landed x known.borrow-next.new
+      known.loop-issue.issue-iterator grind known.loop-issue.invariant
+      (elim known.match-issue.branch [
+        | inl way ↦ inl (way.in-Gone.is, way.any_landed-is)
+        | inr way ↦ inr ((way.in-Found.closed, way.in-Found.by_commit, way.in-Found.merged,
+            way.in-Found.is, way.if-closed.is,
+            elim way.after-if-by_commit.branch [
+              | inl commit ↦ inl commit.if-by_commit.is
+              | inr merge ↦ inr merge.if-merged.is
+            ]), way.any_landed-is)
+      ])
+
+pub trust-holds-loop-left-init {𝓁} : trust-holds-loop-left-init-goal {𝓁}
+trust-holds-loop-left-init known =
+    let runs = known.args.past.now in
+    (omega, counted_first _ (reverse runs) _ (newest_all runs known.len-left.result grind))
+
+pub trust-holds-loop-left-preserved {𝓁} : trust-holds-loop-left-preserved-goal {𝓁}
+trust-holds-loop-left-preserved known =
+    let runs = known.args.past.now in
+    let fits = λ (run : Run). leb run.size known.args.size in
+    let x = known.element-past.value in
+    let next = known.left.result in
+    let seen = known.loop-left.seen in
+    let failed = known.loop-left.failed in
+    let (inside, counted) = known.loop-left.invariant in
+    let before = subst (λ it. Counted fits (reverse runs) it seen failed)
+        (newest_read runs known.loop-left.left next x known.if-left-gt0.is known.left.is known.element-past.is) counted in
+    (omega, elim known.if-size-size.branch [
+      | inl way ↦
+          let after = counted_fits fits (reverse runs) (newest next runs) seen failed x known.if-seen-lt5.is
+              ((leb-eq-true_iff x.size known.args.size).1 way.if-size-size.is) before in
+          let more : failed + cond x.clean 0 1 ≡ known.if-size-size.failed = elim way.if-not-clean.branch [
+              | inl bad ↦ ap (λ it. failed + cond it 0 1) bad.if-not-clean.is
+                  ∙ sym (way.failed-is ∙ bad.failed-is ∙ bad.failed.is)
+              | inr good ↦ ap (λ it. failed + cond it 0 1) good.if-not-clean.is
+                  ∙ (let same : failed + 0 ≡ failed = omega in same) ∙ sym (way.failed-is ∙ good.failed-is)
+            ] in
+          subst (λ it. Counted fits (reverse runs) (newest next runs) it known.if-size-size.failed)
+            (sym (way.seen-is ∙ way.seen.is))
+            (subst (Counted fits (reverse runs) (newest next runs) (seen + 1)) more after)
+      | inr way ↦
+          let after = counted_other fits (reverse runs) (newest next runs) seen failed x
+              ((leb-eq-false_iff x.size known.args.size).1 way.if-size-size.is) before in
+          subst (λ it. Counted fits (reverse runs) (newest next runs) it known.if-size-size.failed) (sym way.seen-is)
+            (subst (Counted fits (reverse runs) (newest next runs) seen) (sym way.failed-is) after)
+    ])
+
+pub trust-five_clean-loop-left-init {𝓁} : trust-five_clean-loop-left-init-goal {𝓁}
+trust-five_clean-loop-left-init known =
+    let runs = known.args.since.now in
+    (omega, clean_first _ (reverse runs) _ (newest_all runs known.len-left.result grind))
+
+pub trust-five_clean-returns-then-not-clean {𝓁} : trust-five_clean-returns-then-not-clean-goal {𝓁}
+trust-five_clean-returns-then-not-clean known =
+    let runs = known.args.since.now in
+    let fits = λ (run : Run). leb known.args.size run.size in
+    let x = known.element-since.value in
+    let next = known.left.result in
+    let seen = known.loop-left.seen in
+    let (inside, clean) = known.loop-left.invariant in
+    clean_failed fits (reverse runs) (newest next runs) seen x known.if-seen-lt5.is
+      ((leb-eq-true_iff known.args.size x.size).1 known.if-size-size.is) known.if-not-clean.is
+      (subst (λ it. Clean fits (reverse runs) it seen)
+        (newest_read runs known.loop-left.left next x known.if-left-gt0.is known.left.is known.element-since.is) clean)
+
+pub trust-five_clean-loop-left-preserved {𝓁} : trust-five_clean-loop-left-preserved-goal {𝓁}
+trust-five_clean-loop-left-preserved known =
+    let runs = known.args.since.now in
+    let fits = λ (run : Run). leb known.args.size run.size in
+    let x = known.element-since.value in
+    let next = known.left.result in
+    let seen = known.loop-left.seen in
+    let (inside, clean) = known.loop-left.invariant in
+    let before = subst (λ it. Clean fits (reverse runs) it seen)
+        (newest_read runs known.loop-left.left next x known.if-left-gt0.is known.left.is known.element-since.is) clean in
+    (omega, elim known.if-size-size.branch [
+      | inl way ↦
+          subst (Clean fits (reverse runs) (newest next runs)) (sym (way.seen-is ∙ way.seen.is))
+            (clean_fits fits (reverse runs) (newest next runs) seen x known.if-seen-lt5.is
+              ((leb-eq-true_iff known.args.size x.size).1 way.if-size-size.is) way.if-not-clean.is before)
+      | inr way ↦
+          subst (Clean fits (reverse runs) (newest next runs)) (sym way.seen-is)
+            (clean_other fits (reverse runs) (newest next runs) seen x
+              ((leb-eq-false_iff known.args.size x.size).1 way.if-size-size.is) before)
+    ])
+
+pub trust-trust_level-loop-end-preserved {𝓁} : trust-trust_level-loop-end-preserved-goal {𝓁}
+trust-trust_level-loop-end-preserved known =
+    after_turn known.args.runs.now known.loop-end.level known.if-is_lost.level known.loop-end.start
+      known.if-is_lost.start known.loop-end.end known.end.result known.index-past.result.now known.is_lost.result
+      (subst (λ n. known.loop-end.end < n) known.len.ensures.value known.loop-end-test.is)
+      known.end.is known.index-past.ensures.value known.is_lost.ensures.value known.loop-end.invariant
+      (elim known.if-is_lost.branch [
+        | inl way ↦ inl (way.if-is_lost.is, way.level-is, way.start-is)
+        | inr way ↦ inr (way.index.result.now, way.if-is_lost.is, way.index.ensures.value,
+            way.level-is ∙ way.raised-level.ensures.value, way.start-is)
+      ])
+
+pub trust-trust_level-returns-clause-window_holds {𝓁} : trust-trust_level-returns-clause-window_holds-goal {𝓁}
+trust-trust_level-returns-clause-window_holds known size at =
+    let runs = known.args.runs.now in
+    let (ordered, inside, stands, same) = known.loop-end.invariant in
+    let (is, held) = stands size at in
+    (ltb-eq-true_iff _ 2).0
+      (subst (λ it. holds size it ≡ true) (newest_all runs known.loop-end.end grind) held)

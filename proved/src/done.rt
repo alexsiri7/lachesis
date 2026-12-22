@@ -1,0 +1,32 @@
+//! When is a requirement done? `mcp/derive.py` has the same rule.
+
+/// What is known of one issue that a requirement links.
+#[derive(Clone, Copy)]
+pub enum Issue {
+    /// GitHub failed, and this issue did not come back.
+    Unread,
+    /// GitHub answered, and the issue no longer exists.
+    Gone,
+    Found { closed: bool, by_commit: bool, merged: bool },
+}
+
+/// Done exactly when some issue has landed, and every issue has landed or is gone.
+#[total]
+pub fn is_done(issues: &[Issue]) -> bool
+    ensures { result ≡ true ↔ specs.SomeLanded issues.now × specs.AllLandedOrGone issues.now }
+{
+    let mut any_landed = false;
+    for &issue in issues {
+        match issue {
+            Issue::Unread => return false,
+            Issue::Gone => {}
+            Issue::Found { closed, by_commit, merged } => {
+                if !(closed && (by_commit || merged)) {
+                    return false;
+                }
+                any_landed = true;
+            }
+        }
+    }
+    any_landed
+}

@@ -1,0 +1,321 @@
+-- What reading one more run does to the rule in specs/Trust.antt.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.rules.specs use
+    IsSize, failures, five_clean, holds, is_above, is_lost, keep, raised, replay, replay_from, sizes
+from Rattle.rules.types use trust-Run as Run
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, not, true, ◌&&◌, ◌++◌, ◌∷◌,
+    ◌≡◌, ◌⊎◌
+from native.List use
+    drop, drop-append_of_le, drop_of_length-le, get_elem?, length-take_of_le, take, take-length
+from std.List use reverse, reverse-append
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- The first `end` runs, newest first.
+abbrev pub newest : ℕ → List Run → List Run
+newest end runs = reverse (take end runs)
+
+-- Those of them from `start` on, newest first.
+abbrev pub newest_from : (start end : ℕ) → List Run → List Run
+newest_from start end runs = reverse (drop start (take end runs))
+
+pub newest_next : (runs : List Run) (i : ℕ) (x : Run)
+    → get_elem? runs i ≡ Some x → newest (i + 1) runs ≡ x ∷ newest i runs
+newest_next runs i x found = ap reverse (take_next runs i found) ∙ reverse-append (take i runs) [ x ]
+
+pub newest_all : (runs : List Run) (n : ℕ) → n ≡ length runs → newest n runs ≡ reverse runs
+newest_all runs n is = ap (λ it. newest it runs) is ∙ ap reverse (take-length runs)
+
+-- The scans read backwards, so the run they read is the newest one left.
+pub newest_read : (runs : List Run) (left next : ℕ) (x : Run)
+    → 0 < left → next ≡ left - 1 → get_elem? runs next ≡ Some x → newest left runs ≡ x ∷ newest next runs
+newest_read runs left next x some is found =
+    ap (λ it. newest it runs) (let it : left ≡ next + 1 = omega in it) ∙ newest_next runs next x found
+
+pub newest_from_next : (runs : List Run) (start i : ℕ) (x : Run)
+    → start ≤ i → i ≤ length runs → get_elem? runs i ≡ Some x
+    → newest_from start (i + 1) runs ≡ x ∷ newest_from start i runs
+newest_from_next runs start i x before within found =
+    let long : start ≤ length (take i runs) = subst (λ n. start ≤ n) (sym (length-take_of_le i runs within)) before in
+    ap (λ it. reverse (drop start it)) (take_next runs i found)
+    ∙ ap reverse (drop-append_of_le start (take i runs) [ x ] long)
+    ∙ reverse-append (drop start (take i runs)) [ x ]
+
+pub newest_from_end : (runs : List Run) (end : ℕ) → end ≤ length runs → newest_from end end runs ≡ []
+newest_from_end runs end within =
+    ap reverse (drop_of_length-le (take end runs) (omega (length-take_of_le end runs within)))
+
+-- The last `more` runs that fit.
+abbrev pub last : (fits : Run → Bool) (more : ℕ) → List Run → List Run
+last fits more past = take more (keep fits past)
+
+last_cons_fits : (fits : Run → Bool) (more : ℕ) (x : Run) (past : List Run)
+    → fits x ≡ true → last fits (suc more) (x ∷ past) ≡ x ∷ last fits more past
+last_cons_fits fits more x past is =
+    ap (λ it. take (suc more) (cond it (x ∷ keep fits past) (keep fits past))) is
+
+last_cons_other : (fits : Run → Bool) (more : ℕ) (x : Run) (past : List Run)
+    → fits x ≡ false → last fits more (x ∷ past) ≡ last fits more past
+last_cons_other fits more x past is =
+    ap (λ it. take more (cond it (x ∷ keep fits past) (keep fits past))) is
+
+one_less : (seen : ℕ) → seen < 5 → 5 - seen ≡ suc (5 - (seen + 1))
+one_less seen below = omega
+
+-- The scan of `holds`: `seen` runs that fit were read, `failed` of them failed, and `past` is left.
+abbrev pub Counted : (fits : Run → Bool) (all past : List Run) (seen failed : ℕ) → Type 0
+Counted fits all past seen failed =
+    (failed ≤ seen) × (seen ≤ 5) × (failed + failures (last fits (5 - seen) past) ≡ failures (last fits 5 all))
+
+pub counted_other : (fits : Run → Bool) (all past : List Run) (seen failed : ℕ) (x : Run)
+    → fits x ≡ false → Counted fits all (x ∷ past) seen failed → Counted fits all past seen failed
+counted_other fits all past seen failed x is (some, few, total) =
+    (some, few, ap (λ it. failed + failures it) (sym (last_cons_other fits (5 - seen) x past is)) ∙ total)
+
+pub counted_fits : (fits : Run → Bool) (all past : List Run) (seen failed : ℕ) (x : Run)
+    → seen < 5 → fits x ≡ true → Counted fits all (x ∷ past) seen failed
+    → Counted fits all past (seen + 1) (failed + cond x.clean 0 1)
+counted_fits fits all past seen failed x below is (some, few, total) =
+    let step : last fits (5 - seen) (x ∷ past) ≡ x ∷ last fits (5 - (seen + 1)) past =
+        ap (λ it. last fits it (x ∷ past)) (one_less seen below) ∙ last_cons_fits fits (5 - (seen + 1)) x past is in
+    let sum : failed + failures (last fits (5 - seen) (x ∷ past))
+        ≡ failed + (cond x.clean 0 1 + failures (last fits (5 - (seen + 1)) past)) =
+        ap (λ it. failed + failures it) step in
+    let small : cond x.clean 0 1 ≤ 1 = at_most_one x.clean in
+    (omega, omega, omega only (sum, total))
+  where
+    at_most_one : (b : Bool) → cond b 0 1 ≤ 1
+    at_most_one true = omega
+    at_most_one false = omega
+
+pub counted_first : (fits : Run → Bool) (all past : List Run) → past ≡ all → Counted fits all past 0 0
+counted_first fits all past same = (omega, omega, ap (λ it. 0 + failures (last fits 5 it)) same ∙ omega)
+
+pub counted_end : (fits : Run → Bool) (all past : List Run) (seen failed : ℕ)
+    → (past ≡ []) ⊎ (5 ≤ seen) → Counted fits all past seen failed → failed ≡ failures (last fits 5 all)
+counted_end fits all past seen failed (inl none) (_, _, total) =
+    let nothing : failures (last fits (5 - seen) past) ≡ 0 =
+        ap (λ it. failures (last fits (5 - seen) it)) none ∙ take_none (5 - seen) in
+    omega only (nothing, total)
+  where
+    take_none : (n : ℕ) → failures (take n []) ≡ 0
+    take_none zero = refl
+    take_none (suc n) = refl
+counted_end fits all past seen failed (inr enough) (_, few, total) =
+    let nothing : failures (last fits (5 - seen) past) ≡ 0 =
+        ap (λ it. failures (last fits it past)) (let no_more : 5 - seen ≡ 0 = omega in no_more) in
+    omega only (nothing, total)
+
+-- Whether `seen` clean runs, followed by those in `last`, make 5 clean runs.
+abbrev pub all_clean : (seen : ℕ) (last : List Run) → Bool
+all_clean seen last = eqb (seen + length last) 5 && eqb (failures last) 0
+
+-- As the rule in specs/Trust.antt has it.
+abbrev pub five : List Run → Bool
+five last = eqb (length last) 5 && eqb (failures last) 0
+
+-- The scan of `five_clean`: `seen` runs that fit were read, all of them clean, and `since` is left.
+abbrev pub Clean : (fits : Run → Bool) (all since : List Run) (seen : ℕ) → Type 0
+Clean fits all since seen =
+    (seen ≤ 5) × (all_clean seen (last fits (5 - seen) since) ≡ five (last fits 5 all))
+
+pub clean_other : (fits : Run → Bool) (all since : List Run) (seen : ℕ) (x : Run)
+    → fits x ≡ false → Clean fits all (x ∷ since) seen → Clean fits all since seen
+clean_other fits all since seen x is (few, same) =
+    (few, ap (all_clean seen) (sym (last_cons_other fits (5 - seen) x since is)) ∙ same)
+
+clean_step : (fits : Run → Bool) (since : List Run) (seen : ℕ) (x : Run)
+    → seen < 5 → fits x ≡ true
+    → last fits (5 - seen) (x ∷ since) ≡ x ∷ last fits (5 - (seen + 1)) since
+clean_step fits since seen x below is =
+    ap (λ it. last fits it (x ∷ since)) (one_less seen below) ∙ last_cons_fits fits (5 - (seen + 1)) x since is
+
+all_clean_clean : (seen : ℕ) (x : Run) (rest : List Run)
+    → x.clean ≡ true → all_clean seen (x ∷ rest) ≡ all_clean (seen + 1) rest
+all_clean_clean seen x rest clean =
+    let count : seen + length (x ∷ rest) ≡ (seen + 1) + length rest = omega in
+    let same : failures (x ∷ rest) ≡ failures rest = ap (λ it. cond it 0 1 + failures rest) clean ∙ omega in
+    ap (λ n. eqb n 5 && eqb (failures (x ∷ rest)) 0) count
+    ∙ ap (λ n. eqb ((seen + 1) + length rest) 5 && eqb n 0) same
+
+and_false : (b : Bool) → (b && false) ≡ false
+and_false true = refl
+and_false false = refl
+
+all_clean_failed : (seen : ℕ) (x : Run) (rest : List Run)
+    → x.clean ≡ false → all_clean seen (x ∷ rest) ≡ false
+all_clean_failed seen x rest failed =
+    let more : failures (x ∷ rest) ≡ 1 + failures rest = ap (λ it. cond it 0 1 + failures rest) failed in
+    let wrong : eqb (failures (x ∷ rest)) 0 ≡ false = grind only more in
+    ap (λ it. eqb (seen + length (x ∷ rest)) 5 && it) wrong ∙ and_false _
+
+pub clean_fits : (fits : Run → Bool) (all since : List Run) (seen : ℕ) (x : Run)
+    → seen < 5 → fits x ≡ true → x.clean ≡ true
+    → Clean fits all (x ∷ since) seen → Clean fits all since (seen + 1)
+clean_fits fits all since seen x below is clean (few, same) =
+    (omega, sym (all_clean_clean seen x _ clean) ∙ ap (all_clean seen) (sym (clean_step fits since seen x below is)) ∙ same)
+
+pub clean_failed : (fits : Run → Bool) (all since : List Run) (seen : ℕ) (x : Run)
+    → seen < 5 → fits x ≡ true → x.clean ≡ false
+    → Clean fits all (x ∷ since) seen → false ≡ five (last fits 5 all)
+clean_failed fits all since seen x below is failed (few, same) =
+    sym (all_clean_failed seen x _ failed) ∙ ap (all_clean seen) (sym (clean_step fits since seen x below is)) ∙ same
+
+pub clean_first : (fits : Run → Bool) (all since : List Run) → since ≡ all → Clean fits all since 0
+clean_first fits all since same =
+    let none_yet : 0 + length (last fits 5 since) ≡ length (last fits 5 since) = omega in
+    (omega, ap (λ n. eqb n 5 && eqb (failures (last fits 5 since)) 0) none_yet ∙ ap (λ it. five (last fits 5 it)) same)
+
+pub clean_end : (fits : Run → Bool) (all since : List Run) (seen : ℕ)
+    → (since ≡ []) ⊎ (5 ≤ seen) → Clean fits all since seen → eqb seen 5 ≡ five (last fits 5 all)
+clean_end fits all since seen ends (few, same) =
+    let nothing : last fits (5 - seen) since ≡ [] = none ends in
+    sym (ap (all_clean seen) nothing ∙ just_seen) ∙ same
+  where
+    take_none : (n : ℕ) → take {A = Run} n [] ≡ []
+    take_none zero = refl
+    take_none (suc n) = refl
+    none : (since ≡ []) ⊎ (5 ≤ seen) → last fits (5 - seen) since ≡ []
+    none (inl it) = ap (λ it. last fits (5 - seen) it) it ∙ take_none (5 - seen)
+    none (inr enough) = let no_more : 5 - seen ≡ 0 = omega in ap (λ it. last fits it since) no_more
+    and_true : (b : Bool) → (b && true) ≡ b
+    and_true true = refl
+    and_true false = refl
+    just_seen : all_clean seen [] ≡ eqb seen 5
+    just_seen = and_true _ ∙ ap (λ n. eqb n 5) (let it : seen + 0 ≡ seen = omega in it)
+
+-- What the second and third claims need of a level: it is a size, and its window holds.
+abbrev pub Stands : (level : Option ℕ) (past : List Run) → Type 0
+Stands level past = (size : ℕ) → level ≡ Some size → IsSize size × (holds size past ≡ true)
+
+picked : (b : Bool) (size : ℕ) (level : Option ℕ) (it : ℕ)
+    → cond b (Some size) level ≡ Some it → ((b ≡ true) × (size ≡ it)) ⊎ (level ≡ Some it)
+picked true size level it at = inl (refl, cc)
+picked false size level it at = inr at
+
+last_of_and : (a b c : Bool) → (a && (b && c)) ≡ true → c ≡ true
+last_of_and a b true all = refl
+last_of_and true true false all = all
+last_of_and true false false all = all
+last_of_and false b false all = all
+
+pub raised_stands : (past since : List Run) (level : Option ℕ) (left : List ℕ)
+    → Stands level past
+    → ((i size : ℕ) → get_elem? left i ≡ Some size → IsSize size)
+    → Stands (raised past since level left) past
+raised_stands past since level [] stands are = stands
+raised_stands past since level (size ∷ larger) stands are =
+    let earned : Bool = is_above size level && (five_clean size since && holds size past) in
+    raised_stands past since (cond earned (Some size) level) larger
+      (λ it at. elim (picked earned size level it at) [
+        | inl (is, same) ↦ subst (λ n. IsSize n × (holds n past ≡ true)) same
+            (are 0 size refl, last_of_and (is_above size level) (five_clean size since) (holds size past) is)
+        | inr old ↦ stands it old
+      ])
+      (λ i it at. are (suc i) it at)
+
+still_holds : (level : Option ℕ) (size : ℕ) (past : List Run)
+    → is_lost level past ≡ false → level ≡ Some size → holds size past ≡ true
+still_holds level size past kept at =
+    not_false (holds size past) (ap (λ it. is_lost it past) (sym at) ∙ kept)
+  where
+    not_false : (b : Bool) → not b ≡ false → b ≡ true
+    not_false true _ = refl
+    not_false false wrong = sym wrong
+
+-- After `end` runs, with the last loss of trust after `start` of them.
+abbrev pub Replayed : (runs : List Run) (level : Option ℕ) (start end : ℕ) → Type 0
+Replayed runs level start end =
+    (start ≤ end) × (end ≤ length runs) × Stands level (newest end runs)
+    × (replay_from level (newest end runs) (newest_from start end runs) (drop end runs) ≡ replay runs)
+
+pub at_first : (runs : List Run) → Replayed runs None 0 0
+at_first runs = (omega, omega, (λ size at. absurd (cc only at)), refl)
+
+unrolled : (runs : List Run) (level : Option ℕ) (start end : ℕ) (x : Run)
+    → get_elem? runs end ≡ Some x → Replayed runs level start end
+    → replay_from level (newest end runs) (newest_from start end runs) (x ∷ drop (end + 1) runs) ≡ replay runs
+unrolled runs level start end x found (_, _, _, same) =
+    ap (replay_from level (newest end runs) (newest_from start end runs)) (sym (drop_next runs end found)) ∙ same
+
+pub after_loss : (runs : List Run) (level : Option ℕ) (start end : ℕ) (x : Run)
+    → end < length runs → get_elem? runs end ≡ Some x
+    → is_lost level (newest (end + 1) runs) ≡ true
+    → Replayed runs level start end → Replayed runs None (end + 1) (end + 1)
+after_loss runs level start end x within found lost before =
+    let past = newest end runs in
+    let since = newest_from start end runs in
+    let later = drop (end + 1) runs in
+    let grown : newest (end + 1) runs ≡ x ∷ past = newest_next runs end x found in
+    let lost' : is_lost level (x ∷ past) ≡ true = ap (is_lost level) (sym grown) ∙ lost in
+    (omega, omega, (λ size at. absurd (cc only at)),
+      ap (λ it. replay_from None it (newest_from (end + 1) (end + 1) runs) later) grown
+      ∙ ap (λ it. replay_from None (x ∷ past) it later) (newest_from_end runs (end + 1) omega)
+      ∙ sym (ap (λ it. cond it (replay_from None (x ∷ past) [] later)
+          (replay_from (raised (x ∷ past) (x ∷ since) level sizes) (x ∷ past) (x ∷ since) later)) lost')
+      ∙ unrolled runs level start end x found before)
+
+pub after_run : (runs : List Run) (level : Option ℕ) (start end : ℕ) (x : Run)
+    → end < length runs → get_elem? runs end ≡ Some x
+    → is_lost level (newest (end + 1) runs) ≡ false
+    → Replayed runs level start end
+    → Replayed runs (raised (newest (end + 1) runs) (newest_from start (end + 1) runs) level sizes) start (end + 1)
+after_run runs level start end x within found kept (ordered, inside, stands, same) =
+    let past = newest end runs in
+    let since = newest_from start end runs in
+    let later = drop (end + 1) runs in
+    let grown : newest (end + 1) runs ≡ x ∷ past = newest_next runs end x found in
+    let grown_since : newest_from start (end + 1) runs ≡ x ∷ since =
+        newest_from_next runs start end x ordered inside found in
+    let kept' : is_lost level (x ∷ past) ≡ false = ap (is_lost level) (sym grown) ∙ kept in
+    (omega, omega,
+      raised_stands (newest (end + 1) runs) (newest_from start (end + 1) runs) level sizes
+        (λ size at. let (is, _) = stands size at in
+          (is, still_holds level size (newest (end + 1) runs) kept at))
+        (λ i size at. (i, at)),
+      ap (λ it. replay_from (raised it (newest_from start (end + 1) runs) level sizes) it
+          (newest_from start (end + 1) runs) later) grown
+      ∙ ap (λ it. replay_from (raised (x ∷ past) it level sizes) (x ∷ past) it later) grown_since
+      ∙ sym (ap (λ it. cond it (replay_from None (x ∷ past) [] later)
+          (replay_from (raised (x ∷ past) (x ∷ since) level sizes) (x ∷ past) (x ∷ since) later)) kept')
+      ∙ unrolled runs level start end x found (ordered, inside, stands, same))
+
+there : (runs : List Run) (i : ℕ) → i < length runs → (x : Run) × (get_elem? runs i ≡ Some x)
+there [] i within = absurd (omega only within)
+there (x ∷ rest) zero within = (x, refl)
+there (x ∷ rest) (suc i) within = there rest i (omega only within)
+
+-- One turn of the loop in `trust_level`, in the terms of its goal.
+pub after_turn : (runs : List Run) (level level' : Option ℕ) (start start' end next : ℕ) (past : List Run) (lost : Bool)
+    → end < length runs → next ≡ end + 1 → past ≡ take next runs → lost ≡ is_lost level (reverse past)
+    → Replayed runs level start end
+    → ((lost ≡ true) × (level' ≡ None) × (start' ≡ next))
+      ⊎ ((since : List Run) × (lost ≡ false) × (since ≡ drop start (take next runs))
+        × (level' ≡ raised (reverse past) (reverse since) level sizes) × (start' ≡ start))
+    → Replayed runs level' start' next
+after_turn runs level level' start start' end next past lost within next-is past-is lost-is before (inl (it_is, level-is, start-is)) =
+    let (x, found) = there runs end within in
+    let gone : is_lost level (newest (end + 1) runs) ≡ true =
+        ap (λ n. is_lost level (newest n runs)) (sym next-is)
+        ∙ ap (λ it. is_lost level (reverse it)) (sym past-is) ∙ sym lost-is ∙ it_is in
+    subst (Replayed runs level' start') (sym next-is)
+      (subst (λ it. Replayed runs level' it (end + 1)) (sym (start-is ∙ next-is))
+        (subst (λ it. Replayed runs it (end + 1) (end + 1)) (sym level-is)
+          (after_loss runs level start end x within found gone before)))
+after_turn runs level level' start start' end next past lost within next-is past-is lost-is before
+    (inr (since, still, since-is, level-is, start-is)) =
+    let (x, found) = there runs end within in
+    let kept : is_lost level (newest (end + 1) runs) ≡ false =
+        ap (λ n. is_lost level (newest n runs)) (sym next-is)
+        ∙ ap (λ it. is_lost level (reverse it)) (sym past-is) ∙ sym lost-is ∙ still in
+    let level-is' : level' ≡ raised (newest (end + 1) runs) (newest_from start (end + 1) runs) level sizes =
+        level-is
+        ∙ ap (λ it. raised (reverse it) (reverse since) level sizes) past-is
+        ∙ ap (λ it. raised (newest next runs) (reverse it) level sizes) since-is
+        ∙ ap (λ n. raised (newest n runs) (newest_from start n runs) level sizes) next-is in
+    subst (Replayed runs level' start') (sym next-is)
+      (subst (λ it. Replayed runs level' it (end + 1)) (sym start-is)
+        (subst (λ it. Replayed runs it start (end + 1)) (sym level-is')
+          (after_run runs level start end x within found kept before)))

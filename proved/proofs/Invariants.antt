@@ -1,0 +1,45 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌-◌, ◌≤◌
+from Rattle.rules.crate.given use
+    done-is_done-given, trust-five_clean-given, trust-holds-given, trust-raised-given, trust-trust_level-given
+from Rattle.rules.crate.proofs.Done use RestDone
+from Rattle.rules.crate.proofs.Trust use Clean, Counted, Replayed, newest
+from Rattle.rules.specs use AllLandedOrGone, SomeLanded, raised, reverse, sizes
+from RattleGenerated.Prelude use leb, length, ◌≡◌, ◌↔◌
+
+-- The answer for the whole list is the answer for what is left of it.
+abbrev pub done-is_done {𝓁} : done-is_done-given {𝓁, _}
+done-is_done = record {
+  loop-issue = λ now. RestDone now.any_landed now.issue-iterator
+      ↔ (SomeLanded now.issues.now × AllLandedOrGone now.issues.now);
+}
+
+abbrev pub trust-holds {𝓁} : trust-holds-given {𝓁, _}
+trust-holds = record {
+  loop-left = λ now. (now.left ≤ length now.past.now)
+      × Counted (λ run. leb run.size now.size) (reverse now.past.now) (newest now.left now.past.now)
+          now.seen now.failed;
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub trust-five_clean {𝓁} : trust-five_clean-given {𝓁, _}
+trust-five_clean = record {
+  loop-left = λ now. (now.left ≤ length now.since.now)
+      × Clean (λ run. leb now.size run.size) (reverse now.since.now) (newest now.left now.since.now) now.seen;
+  loop-left-measure = λ now. now.left;
+}
+
+-- Going on from here gives what going through all the sizes gives.
+abbrev pub trust-raised {𝓁} : trust-raised-given {𝓁, _}
+trust-raised = record {
+  loop-size = λ now. raised (reverse now.past.now) (reverse now.since.now) now.level now.size-iterator
+      ≡ raised (reverse now.past.now) (reverse now.since.now) now.args.level sizes;
+}
+
+abbrev pub trust-trust_level {𝓁} : trust-trust_level-given {𝓁, _}
+trust-trust_level = record {
+  loop-end = λ now. Replayed now.runs.now now.level now.start now.end;
+  loop-end-measure = λ now. length now.runs - now.end;
+}

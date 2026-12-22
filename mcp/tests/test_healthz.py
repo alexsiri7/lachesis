@@ -36,10 +36,18 @@ def test_healthz_db_failure(client: TestClient) -> None:
 
 
 def test_ping(client: TestClient) -> None:
-    """Returns 200 always — no DB interaction."""
+    """Returns 200 without touching the DB."""
     resp = client.get("/ping")
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
+
+
+def test_ping_fails_where_the_proved_rules_cannot_run(client: TestClient) -> None:
+    """A deployment that cannot answer them must not replace the one that can."""
+    with patch("main.proved.works", return_value=False):
+        resp = client.get("/ping")
+    assert resp.status_code == 503
+    assert resp.json()["ok"] is False
 
 
 def test_ping_no_auth_required(client: TestClient) -> None:

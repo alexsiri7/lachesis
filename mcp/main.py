@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse, RedirectResponse
 from starlette.types import ASGIApp
 
 import db as _db
+import proved
 from auth import (
     current_db_user_id,
     current_user_id,
@@ -1230,7 +1231,13 @@ async def healthz(request: Request) -> JSONResponse:
 
 @mcp.custom_route("/ping", methods=["GET"])  # type: ignore[untyped-decorator]
 async def ping(request: Request) -> JSONResponse:
-    """Liveness probe for Railway — always 200 if the process is running."""
+    """Health probe Railway makes before it switches to a new deployment.
+
+    It fails where the proved rules cannot run, such as on a processor without AVX2, so
+    that the deployment already serving stays up.
+    """
+    if not await asyncio.to_thread(proved.works):
+        return JSONResponse({"ok": False, "error": "the proved rules do not run"}, status_code=503)
     return JSONResponse({"ok": True})
 
 

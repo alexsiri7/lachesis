@@ -8,54 +8,14 @@ from typing import Any, get_args
 
 import db
 import github
+import proved
 
 from .repos import _require_user_id
 from .requirements import _resolve_repo
 
 logger = logging.getLogger(__name__)
 
-TRUST_AFTER_CLEAN_RUNS = 5
-TRUST_WINDOW = 5
-TRUST_LOST_AFTER_FAILURES = 2
 TRIAL_KINDS = ("triage", "summarising")
-
-
-def _window_holds(judged: list[tuple[int, bool]], up_to: int) -> bool:
-    """Return whether fewer than TRUST_LOST_AFTER_FAILURES of the last TRUST_WINDOW
-    *judged* runs at sizes up to *up_to* failed."""
-    covered = [clean for size, clean in judged if size <= up_to][-TRUST_WINDOW:]
-    return covered.count(False) < TRUST_LOST_AFTER_FAILURES
-
-
-def trust_level(judged: list[tuple[int, bool]]) -> int | None:
-    """Replay *judged* runs in order, each its size and True for a clean run, and return
-    the largest size trust stands at, or None.
-
-    Trust at a size comes after TRUST_AFTER_CLEAN_RUNS clean runs in a row at that size or
-    larger, and covers every smaller size. Trust at a size never stands while
-    TRUST_LOST_AFTER_FAILURES of the last TRUST_WINDOW runs at the sizes it covers failed,
-    whether those failures came before or after the streak that earned it; once held trust
-    meets them, it is lost at every size and must be earned again from a new streak.
-    """
-    level: int | None = None
-    streaks = dict.fromkeys(db.SIZES, 0)
-    history: list[tuple[int, bool]] = []
-    for size, clean in judged:
-        history.append((size, clean))
-        for at_least in db.SIZES:
-            if size >= at_least:
-                streaks[at_least] = streaks[at_least] + 1 if clean else 0
-        if level is not None and not _window_holds(history, level):
-            level = None
-            streaks = dict.fromkeys(db.SIZES, 0)
-        earned = [
-            at_least
-            for at_least in db.SIZES
-            if streaks[at_least] >= TRUST_AFTER_CLEAN_RUNS and _window_holds(history, at_least)
-        ]
-        if earned and (level is None or earned[-1] > level):
-            level = earned[-1]
-    return level
 
 
 def failed(run: dict[str, Any]) -> bool:
@@ -111,7 +71,7 @@ def _per_point(sized: list[dict[str, Any]], closed: dict[str, set[int]]) -> dict
 
 def _kind_score(runs: list[dict[str, Any]], closed: dict[str, set[int]]) -> dict[str, Any]:
     sized = [run for run in runs if run["size"] is not None]
-    up_to = trust_level(_judge(runs, closed))
+    up_to = proved.trust_level(_judge(runs, closed))
     sizes = []
     for size in sorted({run["size"] for run in sized}):
         at_size = [run for run in sized if run["size"] == size]

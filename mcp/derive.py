@@ -14,6 +14,7 @@ from typing import Literal, TypedDict
 
 import frontmatter
 
+import proved
 from status import INACTIVE_STATUSES, canonical_status
 
 DerivedStatus = Literal["idea", "in-progress", "done"]
@@ -218,6 +219,17 @@ def _checks_failing_since(issues: list[IssueFacts]) -> str | None:
     return min(stamps) if stamps else None
 
 
+def _rule_word(issue: IssueFacts | None, failure: ActivityFailure | None) -> str:
+    """How the proved rule is told of one linked issue."""
+    if issue is None:
+        return proved.GONE if failure is None else proved.UNREAD
+    return proved.found(
+        closed=issue["state"] == "CLOSED",
+        by_commit=issue["closed_by_commit"],
+        merged=any(pull["merged"] for pull in issue["pulls"]),
+    )
+
+
 def _empty_signals() -> Signals:
     return {
         "closed_without_merge": False,
@@ -287,14 +299,14 @@ def derive(
 
     recorded = None if recorded_status is None else canonical_status(recorded_status)
     closed = [issue for issue in issues if issue["state"] == "CLOSED"]
+    all_closed = len(closed) == len(issues)
+    signals["closed_but_recorded_in_progress"] = all_closed and recorded == "in-progress"
     status: DerivedStatus
-    if len(closed) == len(issues):
-        if all(landed(issue) for issue in issues):
-            status = "done"
-        else:
-            status = "in-progress"
-            signals["closed_without_merge"] = True
-        signals["closed_but_recorded_in_progress"] = recorded == "in-progress"
+    if proved.is_done(_rule_word(facts.get(number), failure) for number in numbers):
+        status = "done"
+    elif all_closed:
+        status = "in-progress"
+        signals["closed_without_merge"] = True
     elif (
         closed
         or any(issue["pulls"] for issue in issues)

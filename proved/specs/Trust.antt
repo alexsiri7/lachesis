@@ -1,0 +1,68 @@
+-- The rule: trust at a size comes after 5 clean runs in a row at that size or larger, and covers
+-- every smaller size. It never stands while 2 of the last 5 runs at the sizes it covers failed.
+-- When they do, trust is lost at every size, and has to be earned again by later runs.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.rules.types use trust-Run as Run
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ◌&&◌, ◌∷◌, ◌≡◌
+from native.List use get_elem?, take
+pub from std.List use reverse
+
+abbrev pub sizes : List ℕ
+sizes = [ 1, 2, 3, 5, 8, 13, 21 ]
+
+abbrev pub IsSize : ℕ → Type 0
+IsSize size = (i : ℕ) × (get_elem? sizes i ≡ Some size)
+
+-- Below, a list of runs has the newest first.
+
+abbrev pub keep : (Run → Bool) → List Run → List Run
+keep fits [] = []
+keep fits (run ∷ earlier) = cond (fits run) (run ∷ keep fits earlier) (keep fits earlier)
+
+abbrev pub failures : List Run → ℕ
+failures [] = 0
+failures (run ∷ earlier) = cond run.clean 0 1 + failures earlier
+
+-- Fewer than 2 of the last 5 runs at sizes up to this one failed.
+abbrev pub holds : ℕ → (past : List Run) → Bool
+holds size past = ltb (failures (take 5 (keep (λ run. leb run.size size) past))) 2
+
+-- There are 5 runs at this size or larger, and the last 5 of them were clean.
+abbrev pub five_clean : ℕ → (since : List Run) → Bool
+five_clean size since =
+    let last = take 5 (keep (λ run. leb size run.size) since) in
+    eqb (length last) 5 && eqb (failures last) 0
+
+abbrev pub is_lost : (level : Option ℕ) → (past : List Run) → Bool
+is_lost None past = false
+is_lost (Some size) past = not (holds size past)
+
+abbrev pub is_above : ℕ → (level : Option ℕ) → Bool
+is_above size None = true
+is_above size (Some held) = ltb held size
+
+-- Goes through the sizes, smallest first, and moves up to each larger one that is earned.
+abbrev pub raised : (past since : List Run) → (level : Option ℕ) → List ℕ → Option ℕ
+raised past since level [] = level
+raised past since level (size ∷ larger) =
+    raised past since
+      (cond (is_above size level && (five_clean size since && holds size past)) (Some size) level)
+      larger
+
+-- `past` has all runs so far, and `since` those since trust was last lost. The last list is still to come.
+abbrev pub replay_from : (level : Option ℕ) → (past since : List Run) → List Run → Option ℕ
+replay_from level past since [] = level
+replay_from level past since (run ∷ later) =
+    cond (is_lost level (run ∷ past))
+      (replay_from None (run ∷ past) [] later)
+      (replay_from (raised (run ∷ past) (run ∷ since) level sizes) (run ∷ past) (run ∷ since) later)
+
+-- These two take the runs in order.
+
+abbrev pub replay : List Run → Option ℕ
+replay runs = replay_from None [] [] runs
+
+abbrev pub last_five_up_to : ℕ → List Run → List Run
+last_five_up_to size runs = take 5 (keep (λ run. leb run.size size) (reverse runs))

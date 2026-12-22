@@ -1,0 +1,70 @@
+//! The text of requests and answers.
+
+use crate::done::{Issue, is_done};
+use crate::trust::{Run, trust_level};
+use std::string::String;
+use std::vec::Vec;
+
+/// Gives the answer's line, or `None` if the request is malformed.
+pub fn answer(request: &str) -> Option<String> {
+    let mut words = request.split(' ');
+    match words.next()?.as_bytes() {
+        b"done" => {
+            let mut issues = Vec::new();
+            for word in words {
+                issues.push(parse_issue(word.as_bytes())?);
+            }
+            Some(String::from(if is_done(issues.as_slice()) { "1\n" } else { "0\n" }))
+        }
+        b"trust" => {
+            let mut runs = Vec::new();
+            for word in words {
+                runs.push(parse_run(word.as_bytes())?);
+            }
+            Some(match trust_level(runs.as_slice()) {
+                Some(size) => format!("{size}\n"),
+                None => String::from("-\n"),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn parse_bit(byte: u8) -> Option<bool> {
+    match byte {
+        b'0' => Some(false),
+        b'1' => Some(true),
+        _ => None,
+    }
+}
+
+fn parse_issue(word: &[u8]) -> Option<Issue> {
+    match word {
+        [b'U'] => Some(Issue::Unread),
+        [b'G'] => Some(Issue::Gone),
+        [b'F', closed, by_commit, merged] => Some(Issue::Found {
+            closed: parse_bit(*closed)?,
+            by_commit: parse_bit(*by_commit)?,
+            merged: parse_bit(*merged)?,
+        }),
+        _ => None,
+    }
+}
+
+fn parse_run(word: &[u8]) -> Option<Run> {
+    let (size, sign) = match word {
+        [b'1', sign] => (1, *sign),
+        [b'2', sign] => (2, *sign),
+        [b'3', sign] => (3, *sign),
+        [b'5', sign] => (5, *sign),
+        [b'8', sign] => (8, *sign),
+        [b'1', b'3', sign] => (13, *sign),
+        [b'2', b'1', sign] => (21, *sign),
+        _ => return None,
+    };
+    match sign {
+        b'+' => Some(Run { size, clean: true }),
+        b'-' => Some(Run { size, clean: false }),
+        _ => None,
+    }
+}
