@@ -1,0 +1,110 @@
+//! Up to which issue size is a model trusted? `mcp/tools/scorecard.py` has the same rule.
+
+/// One judged run: the size of its issue, and whether it was clean or failed.
+#[derive(Clone, Copy)]
+pub struct Run {
+    pub size: u8,
+    pub clean: bool,
+}
+
+const SIZES: [u8; 7] = [1, 2, 3, 5, 8, 13, 21];
+
+/// The largest size that trust stands at after these runs, which are in order.
+#[total]
+pub fn trust_level(runs: &[Run]) -> Option<u8>
+    ensures replayed { result ≡ specs.replay runs.now }
+    ensures is_a_size { (size : ℕ) → result ≡ Some size → specs.IsSize size }
+    ensures window_holds {
+        (size : ℕ) → result ≡ Some size → specs.failures (specs.last_five_up_to size runs.now) < 2
+    }
+{
+    let mut level = None;
+    let mut start = 0;
+    let mut end = 0;
+    while end < runs.len() {
+        end += 1;
+        let past = &runs[..end];
+        if is_lost(level, past) {
+            level = None;
+            start = end;
+        } else {
+            level = raised(level, past, &runs[start..end]);
+        }
+    }
+    level
+}
+
+#[total]
+fn is_lost(level: Option<u8>, past: &[Run]) -> bool
+    ensures { result ≡ specs.is_lost level (specs.reverse past.now) }
+{
+    match level {
+        Some(size) => !holds(size, past),
+        None => false,
+    }
+}
+
+/// `since` has the runs since trust was last lost.
+#[total]
+fn raised(level: Option<u8>, past: &[Run], since: &[Run]) -> Option<u8>
+    ensures { result ≡ specs.raised (specs.reverse past.now) (specs.reverse since.now) level specs.sizes }
+{
+    let mut level = level;
+    for &size in &SIZES {
+        if is_above(size, level) && five_clean(size, since) && holds(size, past) {
+            level = Some(size);
+        }
+    }
+    level
+}
+
+#[total]
+fn is_above(size: u8, level: Option<u8>) -> bool
+    ensures { result ≡ specs.is_above size level }
+{
+    match level {
+        Some(held) => held < size,
+        None => true,
+    }
+}
+
+/// Whether fewer than 2 of the last 5 runs at sizes up to this one failed.
+#[total]
+fn holds(size: u8, past: &[Run]) -> bool
+    ensures { result ≡ specs.holds size (specs.reverse past.now) }
+{
+    let mut left = past.len();
+    let mut seen: u32 = 0;
+    let mut failed: u32 = 0;
+    while left > 0 && seen < 5 {
+        left -= 1;
+        let run = past[left];
+        if run.size <= size {
+            seen += 1;
+            if !run.clean {
+                failed += 1;
+            }
+        }
+    }
+    failed < 2
+}
+
+/// Whether there are 5 runs at this size or larger, and the last 5 of them were clean.
+#[total]
+fn five_clean(size: u8, since: &[Run]) -> bool
+    ensures { result ≡ specs.five_clean size (specs.reverse since.now) }
+{
+    let mut left = since.len();
+    let mut seen: u32 = 0;
+    while left > 0 && seen < 5 {
+        left -= 1;
+        let run = since[left];
+        if size <= run.size {
+            if !run.clean {
+                return false;
+            }
+            seen += 1;
+        }
+    }
+    seen == 5
+}

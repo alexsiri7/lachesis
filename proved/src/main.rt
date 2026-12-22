@@ -1,0 +1,41 @@
+//! A worker that answers from rules of Lachesis that are proved. It reads one request per line
+//! and answers each at once. `done.rt` and `trust.rt` have the rules and their contracts. Reading
+//! and printing, in this file and `requests.rt`, are only proved memory safe.
+
+#![targets("x86_64-linux")]
+
+mod done;
+mod requests;
+mod trust;
+
+use std::io::{self, BufRead, Write};
+use std::string::String;
+
+const FAILED: u8 = 1;
+const MALFORMED: u8 = 2;
+
+#[unconfined]
+fn main() -> u8 {
+    let mut input = io::stdin().lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match input.read_line(&mut line) {
+            Ok(0) => return 0,
+            Ok(_) => {}
+            Err(_) => {
+                eprintln!("can't read a request");
+                return MALFORMED;
+            }
+        }
+        let request = line.as_str();
+        let Some(answer) = requests::answer(request.strip_suffix('\n').unwrap_or(request)) else {
+            eprintln!("malformed request");
+            return MALFORMED;
+        };
+        let mut output = io::stdout();
+        if output.write_all(answer.as_bytes()).is_err() || output.flush().is_err() {
+            return FAILED;
+        }
+    }
+}
