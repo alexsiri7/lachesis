@@ -121,9 +121,9 @@ A run by a Claude model SHALL NOT count against the trial share: the factory run
 - WHEN its trial spend is read
 - THEN it is zero
 
-### Requirement: Antigravity takes trials and the work Claude cannot
+### Requirement: Antigravity takes trials and the work it is trusted for
 
-The author SHALL be able to register Google Antigravity models the factory may route work to. A registered Antigravity model SHALL trial like any new model, outside the trial share: a spent trial share SHALL NOT stop its trials, while a failed trial on the issue SHALL. It SHALL otherwise run only work no Claude account can take now, ahead of Requesty overflow. While a Claude account has allowance the run may use, Claude SHALL keep the work it is trusted for.
+The author SHALL be able to register Google Antigravity models the factory may route work to. A registered Antigravity model SHALL trial like any new model, outside the trial share: a spent trial share SHALL NOT stop its trials, while a failed trial on the issue SHALL. A trusted Antigravity model SHALL run work of a size it is trusted at ahead of any Claude model and of Requesty overflow, so that the plan's quota is used.
 
 #### Scenario: Antigravity model trialled
 - GIVEN an Antigravity model registered with no runs yet
@@ -135,15 +135,24 @@ The author SHALL be able to register Google Antigravity models the factory may r
 - WHEN a 1-point triage run is routed
 - THEN the Antigravity model runs it on trial
 
-#### Scenario: Claude keeps trusted work
-- GIVEN an Antigravity model trusted for triage and a Claude account with allowance
-- WHEN a triage run is routed
-- THEN Claude runs it
+#### Scenario: Trusted Antigravity model goes first
+- GIVEN an Antigravity model trusted for triage at 1 point and a Claude account with allowance
+- WHEN a 1-point triage run is routed
+- THEN the Antigravity model runs it
 
 #### Scenario: Antigravity when Claude is short
 - GIVEN an Antigravity model trusted for triage and no Claude account with allowance the run may use
 - WHEN a triage run is routed
 - THEN the Antigravity model runs it
+
+### Requirement: Claude keeps emergencies and unsized work
+
+An emergency, or a run with no size, SHALL stay with Claude while a Claude account has allowance the run may use, and otherwise go to a trusted Antigravity model ahead of Requesty overflow.
+
+#### Scenario: Claude keeps unsized work and emergencies
+- GIVEN an Antigravity model trusted for triage and a Claude account with allowance
+- WHEN a triage run is routed with no size, or as an emergency
+- THEN Claude runs it
 
 ### Requirement: Antigravity quota is reported
 

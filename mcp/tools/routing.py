@@ -273,10 +273,11 @@ def route(
     :func:`choose_account` picks, and the choice names it as ``account``.
 
     Registered *antigravity* models take trials (``via`` ``antigravity``, within the trial
-    share like any trial), and otherwise only the work Claude cannot take now: when no
-    account has allowance the run may use, or every one is ahead of its pace. Then a
-    trusted Antigravity model runs it before Requesty overflow. ``model`` is then the agy
-    model id, without the ``antigravity/`` prefix."""
+    share like any trial). A trusted one runs work of a *size* it is trusted at ahead of
+    Claude and overflow, to use the Antigravity plan's quota; an *emergency*, or a run with
+    no size, it takes only when Claude cannot: when no account has allowance the run may
+    use, or every one is ahead of its pace. ``model`` is then the agy model id, without the
+    ``antigravity/`` prefix."""
     if agy_no_trials is ...:
         agy_no_trials = no_trials
     ranked = options(
@@ -328,12 +329,16 @@ def route(
     def standing(option: dict[str, Any]) -> str:
         return f"{option['model']} is {'on trial' if option['trial'] else 'trusted'} for {work}"
 
-    if overflow_available and overflow and ranked[0] is overflow[0]:
+    agy_trusted = [option for option in agy if not option["trial"]]
+    # Only a sized run: with no size a model trusted at 1 point would take work of any size.
+    agy_first = agy_trusted if size is not None and not emergency else []
+    if overflow_available and overflow and ranked[0] is overflow[0] and not agy_first:
         return choose(overflow[0], "requesty", f"{standing(overflow[0])} and cheaper than Claude")
     agy_trials = [option for option in agy if option["trial"]]
     if agy_trials:
         return choose(agy_trials[0], ANTIGRAVITY, f"{standing(agy_trials[0])} on Antigravity")
-    agy_trusted = [option for option in agy if not option["trial"]]
+    if agy_first:
+        return choose(agy_first[0], ANTIGRAVITY, f"{standing(agy_first[0])} on Antigravity")
     if claude_available:
         best = allowance[0]
         if best["model"] == CLAUDE:

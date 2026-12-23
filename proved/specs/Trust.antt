@@ -1,6 +1,7 @@
 -- The rule: trust at a size comes after 5 clean runs in a row at that size or larger, and covers
 -- every smaller size. It never stands while 2 of the last 5 runs at the sizes it covers failed.
--- When they do, trust is lost at every size, and has to be earned again by later runs.
+-- When they do, trust drops to the largest smaller size where that is not so, if there is one, and
+-- the sizes above it have to be earned again by later runs.
 
 from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.rules.types use trust-Run as Run
@@ -51,12 +52,18 @@ raised past since level (size ∷ larger) =
       (cond (is_above size level && (five_clean size since && holds size past)) (Some size) level)
       larger
 
--- `past` has all runs so far, and `since` those since trust was last lost. The last list is still to come.
+-- Goes through the sizes, smallest first, and keeps the largest one up to `level` that still holds.
+abbrev pub lowered : (past : List Run) → (level kept : Option ℕ) → List ℕ → Option ℕ
+lowered past level kept [] = kept
+lowered past level kept (size ∷ larger) =
+    lowered past level (cond (not (is_above size level) && holds size past) (Some size) kept) larger
+
+-- `past` has all runs so far, and `since` those since trust was last lost at any size. The last list is still to come.
 abbrev pub replay_from : (level : Option ℕ) → (past since : List Run) → List Run → Option ℕ
 replay_from level past since [] = level
 replay_from level past since (run ∷ later) =
     cond (is_lost level (run ∷ past))
-      (replay_from None (run ∷ past) [] later)
+      (replay_from (lowered (run ∷ past) level None sizes) (run ∷ past) [] later)
       (replay_from (raised (run ∷ past) (run ∷ since) level sizes) (run ∷ past) (run ∷ since) later)
 
 -- These two take the runs in order.

@@ -68,7 +68,18 @@ one_failure_is_borne : replay
 unfolding clean_at failed_at
 one_failure_is_borne = refl
 
-two_failures_lose_it : replay
-    [ clean_at 3, clean_at 3, clean_at 3, clean_at 3, clean_at 3, failed_at 3, failed_at 1 ] ≡ None
+two_failures_leave_smaller_sizes : replay
+    [ clean_at 5, clean_at 5, clean_at 5, clean_at 5, clean_at 5, failed_at 5, failed_at 5 ] ≡ Some 3
 unfolding clean_at failed_at
-two_failures_lose_it = refl
+two_failures_leave_smaller_sizes = refl
+
+-- One of the two failures was at size 3, so size 2 holds.
+smaller_failures_count_above : replay
+    [ clean_at 3, clean_at 3, clean_at 3, clean_at 3, clean_at 3, failed_at 3, failed_at 1 ] ≡ Some 2
+unfolding clean_at failed_at
+smaller_failures_count_above = refl
+
+two_failures_at_the_smallest_leave_none : replay
+    [ clean_at 3, clean_at 3, clean_at 3, clean_at 3, clean_at 3, failed_at 1, failed_at 1 ] ≡ None
+unfolding clean_at failed_at
+two_failures_at_the_smallest_leave_none = refl

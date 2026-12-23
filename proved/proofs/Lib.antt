@@ -139,7 +139,7 @@ trust-trust_level-loop-end-preserved known =
       (subst (λ n. known.loop-end.end < n) known.len.ensures.value known.loop-end-test.is)
       known.end.is known.index-past.ensures.value known.is_lost.ensures.value known.loop-end.invariant
       (elim known.if-is_lost.branch [
-        | inl way ↦ inl (way.if-is_lost.is, way.level-is, way.start-is)
+        | inl way ↦ inl (way.if-is_lost.is, way.level-is ∙ way.lowered-level.ensures.value, way.start-is)
         | inr way ↦ inr (way.index.result.now, way.if-is_lost.is, way.index.ensures.value,
             way.level-is ∙ way.raised-level.ensures.value, way.start-is)
       ])

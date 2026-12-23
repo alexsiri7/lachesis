@@ -16,8 +16,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import pytest
-
 from harness import Lachesis, scenario
 
 REPO = "owner/repo"
@@ -241,7 +239,6 @@ async def test_losing_trust(lachesis: Lachesis) -> None:
     assert (await factory.size_entry(SONNET, "tests", 2))["trusted"] is False
 
 
-@pytest.mark.xfail(strict=True, reason="spec change #489")
 @scenario("model-routing", "Failing large work keeps small work")
 async def test_failing_large_work_keeps_small_work(lachesis: Lachesis) -> None:
     factory = await Factory(lachesis).start()

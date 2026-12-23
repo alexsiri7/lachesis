@@ -60,7 +60,8 @@ def _plain_done(case: list[str]) -> bool:
 
 def _plain_trust(runs: Runs) -> int | None:
     """Trust comes after five clean runs in a row at a size or larger, covers smaller sizes,
-    and is lost at every size once two of the last five runs it covers failed."""
+    and drops to the largest smaller size that holds once two of the last five runs it
+    covers failed."""
 
     def holds(size: int, past: Runs) -> bool:
         return [ok for at, ok in past if at <= size][-5:].count(False) < 2
@@ -70,7 +71,10 @@ def _plain_trust(runs: Runs) -> int | None:
     for end in range(1, len(runs) + 1):
         past = runs[:end]
         if level is not None and not holds(level, past):
-            level, start = None, end
+            level = max(
+                (size for size in _SIZES if size < level and holds(size, past)), default=None
+            )
+            start = end
         for size in _SIZES:
             last = [ok for at, ok in runs[start:end] if at >= size][-5:]
             if (level is None or size > level) and last == [True] * 5 and holds(size, past):

@@ -195,14 +195,14 @@ def test_runs_at_a_smaller_size_do_not_earn_trust_at_a_larger_one() -> None:
 
 
 def test_losing_trust_at_a_size() -> None:
-    """Scenario: Losing trust — two failures at a size lose trust at every size."""
+    """Scenario: Losing trust — two failures at a size lose trust at that size only."""
     closed = {_REPO: set(range(1, 20))}
     runs = _sized(2, 1) + _sized(2, 10, 2, rework=1)
 
     triage = _kind(scorecard(runs, closed), "deepseek/deepseek-chat", "triage")
 
-    assert triage["trusted_up_to"] is None
-    assert not triage["trusted"]
+    assert triage["trusted_up_to"] == 1
+    assert [(s["size"], s["trusted"]) for s in triage["sizes"]] == [(2, False)]
 
 
 def test_failures_at_a_smaller_size_lose_the_trust_a_larger_one_gave_it() -> None:
@@ -337,6 +337,12 @@ def test_trust_level_replays_the_rules(judged: list[bool], trusted: bool) -> Non
         ([(1, False)] * 2 + [(3, True)] * 5, 3),
         ([(3, True)] * 4 + [(1, False), (2, False)] + [(3, True)], None),
         ([(3, True)] * 5 + [(5, False)] * 2, 3),
+        ([(5, True)] * 5 + [(5, False)] * 2, 3),
+        ([(5, True)] * 5 + [(3, False), (5, False)], 3),
+        ([(5, True)] * 5 + [(3, False)] * 2, 2),
+        ([(5, True)] * 5 + [(1, False)] * 2, None),
+        ([(5, True)] * 5 + [(5, False)] * 2 + [(5, True)] * 4, 3),
+        ([(5, True)] * 5 + [(5, False)] * 2 + [(5, True)] * 5, 5),
     ],
 )
 def test_trust_level_counts_failures_in_the_window_whichever_comes_first(
