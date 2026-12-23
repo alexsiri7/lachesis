@@ -16,6 +16,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+
 from harness import Lachesis, scenario
 
 REPO = "owner/repo"
@@ -237,6 +239,33 @@ async def test_losing_trust(lachesis: Lachesis) -> None:
     await factory.runs(SONNET, "tests", 2, 2, rework=2)
 
     assert (await factory.size_entry(SONNET, "tests", 2))["trusted"] is False
+
+
+@pytest.mark.xfail(strict=True, reason="spec change #489")
+@scenario("model-routing", "Failing large work keeps small work")
+async def test_failing_large_work_keeps_small_work(lachesis: Lachesis) -> None:
+    factory = await Factory(lachesis).start()
+    await factory.runs(SONNET, "tests", 3, 1)
+    await factory.runs(SONNET, "tests", 5, 5)
+    assert (await factory.size_entry(SONNET, "tests", 5))["trusted"] is True
+
+    await factory.runs(SONNET, "tests", 5, 2, rework=2)
+
+    assert (await factory.size_entry(SONNET, "tests", 5))["trusted"] is False
+    assert (await factory.size_entry(SONNET, "tests", 3))["trusted"] is True
+
+
+@scenario("model-routing", "Failing small work loses large work")
+async def test_failing_small_work_loses_large_work(lachesis: Lachesis) -> None:
+    factory = await Factory(lachesis).start()
+    await factory.runs(SONNET, "tests", 3, 1)
+    await factory.runs(SONNET, "tests", 5, 5)
+    assert (await factory.size_entry(SONNET, "tests", 5))["trusted"] is True
+
+    await factory.runs(SONNET, "tests", 1, 2, rework=2)
+
+    for size in (1, 3, 5):
+        assert (await factory.size_entry(SONNET, "tests", size))["trusted"] is False
 
 
 @scenario("model-routing", "Trial share respected")

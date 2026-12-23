@@ -57,12 +57,22 @@ A model SHALL become trusted for a kind of work at a size after five consecutive
 
 ### Requirement: Trust is lost on repeated failure
 
-A model SHALL lose trust at a size after two failures in its last five runs of that kind at that size, where a failure is rework, a retry or an audit finding.
+A model SHALL lose trust at a size after two failures in its last five runs of that kind at that size or smaller, where a failure is rework, a retry or an audit finding. It SHALL stay trusted up to the largest smaller size where that is not so, if there is one. Trust at the sizes it lost SHALL be earned again by new runs. Failures at a size larger than it is trusted for SHALL NOT lose it any trust.
 
 #### Scenario: Losing trust
-- GIVEN a model trusted for tests
-- WHEN two of its last five test runs needed rework
-- THEN it is no longer trusted for tests
+- GIVEN a model trusted for tests at a size
+- WHEN two of its last five test runs at that size needed rework
+- THEN it is no longer trusted for tests at that size
+
+#### Scenario: Failing large work keeps small work
+- GIVEN a model trusted for tests up to 5 points
+- WHEN two of its last five test runs needed rework, both at 5 points
+- THEN it is trusted for tests up to 3 points
+
+#### Scenario: Failing small work loses large work
+- GIVEN a model trusted for tests up to 5 points
+- WHEN two of its last five test runs needed rework, both at 1 point
+- THEN it is not trusted for tests at any size
 
 ### Requirement: New models trial from the lowest risk up
 
