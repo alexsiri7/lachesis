@@ -8,12 +8,27 @@ Not every kind of work, nor every size of it, needs the most capable model. The 
 
 ### Requirement: A scorecard per model and kind of work
 
-The system SHALL keep, for each model, kind of work and issue size, the number of runs, how many merged without rework, retries, later audit findings against that work, tokens, cost, and tokens and cost per point delivered. Kinds of work SHALL include triage, summarising, audit, tests, implementation and spec work. Models SHALL include each Claude model on the allowance (such as Opus, Sonnet and Haiku) and each model reached through overflow. The scorecard SHALL be readable.
+The system SHALL keep, for each model, kind of work and issue size, the number of runs, how many merged without rework, retries, later audit findings against that work, tokens, cost, and tokens and cost per point delivered. Kinds of work SHALL include triage, summarising, audit, review, tests, implementation and spec work. Models SHALL include each Claude model on the allowance (such as Opus, Sonnet and Haiku) and each model reached through overflow. The scorecard SHALL be readable.
 
 #### Scenario: Reading the scorecard
 - GIVEN runs by two models on triage and implementation
 - WHEN the scorecard is read
 - THEN each model, kind and size shows runs, merged without rework, retries, audit findings, tokens, cost and cost per point
+
+### Requirement: Reviews are scored apart from audits
+
+A review of a pull request and an audit of a codebase SHALL be different kinds of work, each with its own runs and its own trust, review coming after audit in risk. A review run SHALL be reported on the pull request it reviewed, and SHALL count as merged once that pull request is merged or closed.
+
+#### Scenario: Reviews do not count as audits
+- GIVEN a model with five clean reviews of pull requests that have since merged
+- WHEN the scorecard is read
+- THEN it is trusted for review
+- AND it has no audit runs and is not trusted for audit
+
+#### Scenario: Review of an open pull request
+- GIVEN a model with five reviews of pull requests that are still open
+- WHEN the scorecard is read
+- THEN none of them counts as merged, and it is not trusted for review
 
 ### Requirement: Routing picks the cheapest trusted model
 

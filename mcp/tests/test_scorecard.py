@@ -14,7 +14,15 @@ from tools.scorecard import read_scorecard, report_run_outcome, scorecard
 
 _REGISTERED = [{"id": "r1", "repo_name": "alexsiri7/lachesis", "created_at": "t"}]
 _REPO = "alexsiri7/lachesis"
-_KINDS = ["triage", "summarising", "audit", "tests", "implementation", "spec work"]
+_KINDS = [
+    "triage",
+    "summarising",
+    "audit",
+    "review",
+    "tests",
+    "implementation",
+    "spec work",
+]
 
 
 @pytest.fixture()
@@ -364,6 +372,7 @@ def test_a_new_model_may_trial_triage_and_summarising_only() -> None:
         "triage": True,
         "summarising": True,
         "audit": False,
+        "review": False,
         "tests": False,
         "implementation": False,
         "spec work": False,
@@ -379,6 +388,7 @@ def test_trust_on_tests_opens_only_the_kinds_above_it() -> None:
         "triage": True,
         "summarising": True,
         "audit": False,
+        "review": False,
         "tests": True,
         "implementation": True,
         "spec work": True,
@@ -436,6 +446,26 @@ async def test_read_scorecard_lists_each_repository_with_runs_once(set_user_id: 
     assert sorted(c.args[0] for c in list_all_issues.call_args_list) == [other, _REPO]
     assert _kind(result["models"], "deepseek/deepseek-chat", "triage")["runs"] == 4
     assert _kind(result["models"], "deepseek/deepseek-chat", "triage")["merged_without_rework"] == 2
+
+
+async def test_reviews_are_judged_by_their_pull_request_and_other_kinds_by_their_issue(
+    set_user_id: str,
+) -> None:
+    runs = [_run(n, kind=kind) for kind in ("review", "implementation") for n in range(1, 8)]
+    # 1-5 closed pull requests, 6 an open one, 7 a closed issue.
+    listing = [_issue(n, is_pull_request=True) for n in range(1, 6)]
+    listing += [_issue(6, state="open", is_pull_request=True), _issue(7)]
+    with (
+        patch("tools.scorecard.db.list_runs", return_value=runs),
+        patch("tools.scorecard.github.list_all_issues", new=AsyncMock(return_value=listing)),
+    ):
+        models = (await read_scorecard())["models"]
+
+    review = _kind(models, "deepseek/deepseek-chat", "review")
+    assert (review["merged_without_rework"], review["trusted_up_to"]) == (5, 1)
+    implementation = _kind(models, "deepseek/deepseek-chat", "implementation")
+    assert (implementation["merged_without_rework"], implementation["trusted"]) == (1, False)
+    assert _kind(models, "deepseek/deepseek-chat", "audit")["runs"] == 0
 
 
 async def test_read_scorecard_with_no_runs_reads_nothing_from_github(set_user_id: str) -> None:

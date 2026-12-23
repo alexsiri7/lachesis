@@ -706,9 +706,18 @@ def test_usage_reports_migration_requires_an_issue_and_allows_exactly_the_kinds(
 
     migration = (Path(db.__file__).parent / "alembic/versions/014_usage_reports.py").read_text()
     assert 'sa.Column("issue", sa.Integer(), nullable=False)' in migration
-    check = re.search(r"\"kind IN \((.*?)\)\"", migration)
+    assert _migrated_kinds() == list(get_args(db.UsageKind))
+
+
+def _migrated_kinds() -> list[str]:
+    """The kinds of work the database allows, as migration 039's upgrade sets them."""
+    from pathlib import Path
+
+    migration = (Path(db.__file__).parent / "alembic/versions/039_review_runs.py").read_text()
+    upgrade = migration.split("def upgrade")[1].split("def downgrade")[0]
+    check = re.search(r'_allow\("(.*?)"\)', upgrade)
     assert check is not None
-    assert re.findall(r"'([^']+)'", check.group(1)) == list(get_args(db.UsageKind))
+    return re.findall(r"'([^']+)'", check.group(1))
 
 
 def test_usage_by_issue_sums_tokens_per_issue_and_kind() -> None:
@@ -876,13 +885,13 @@ def test_estimates_migration_allows_exactly_the_typed_values_and_one_estimate_pe
     migration = (versions / "016_estimates.py").read_text()
     bases = (versions / "028_point_prices.py").read_text().split("def downgrade")[0]
     for source, column, values in (
-        (migration, "kind", db.UsageKind),
         (migration, "confidence", db.EstimateConfidence),
         (bases, "basis", db.EstimateBasis),
     ):
         check = re.search(rf"\"{column} IN \((.*?)\)\"", source)
         assert check is not None
         assert re.findall(r"'([^']+)'", check.group(1)) == list(get_args(values))
+    assert _migrated_kinds() == list(get_args(db.UsageKind))
     assert 'sa.UniqueConstraint("user_id", "repo_name", "issue"' in migration
     assert 'down_revision: str | None = "015"' in migration
 
