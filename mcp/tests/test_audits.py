@@ -64,6 +64,24 @@ def test_a_new_auditor_model_makes_it_due() -> None:
     assert _due("architecture", [_run(2, model="older")], [], "claude", NOW)[0] is True
 
 
+@pytest.mark.parametrize(
+    ("routed", "due"),
+    [
+        ("claude", False),
+        ("claude-opus-5-6", False),
+        ("claude-sonnet-5-6", True),
+        ("deepseek/deepseek-v4", True),
+        ("antigravity/claude-opus-5-6", True),
+    ],
+)
+def test_a_run_on_a_concrete_claude_model_is_due_only_under_another_auditor(
+    routed: str, due: bool
+) -> None:
+    runs = [_run(2, model="claude-opus-5-6")]
+
+    assert _due("architecture", runs, [], routed, NOW)[0] is due
+
+
 def test_security_falls_due_after_sixty_days_even_when_quiet() -> None:
     assert _due("security", [_run(61)], [], "claude", NOW)[0] is True
     assert _due("security", [_run(59)], [], "claude", NOW)[0] is False

@@ -626,7 +626,8 @@ mcp.tool(
     description=(
         "Record one audit run in a registered repository: `kind` (architecture, "
         "security, clean-code, tests, requirements or north-star), `outcome` (clean, findings or "
-        "failed), `finished_at` (ISO 8601), the `model` that ran it, the `issues` it filed, "
+        "failed), `finished_at` (ISO 8601), the `model` that ran it (the concrete Claude model, "
+        "such as claude-opus-5-6, even where route_run said `claude`), the `issues` it filed, "
         "its `capability` for an audit of one capability, and the tokens it used. Report "
         "every run, failed ones too: a failed audit stays due. Returns the stored run."
     ),
@@ -641,7 +642,8 @@ mcp.tool(
         "specs, the `capability` it would cover next (least recently audited, never audited "
         "first). An audit is due when it never ran, its last run failed, pull requests "
         "merged since its last successful run, the model route_run now picks for audits "
-        "differs from that run's, or (security only) 60 days have passed since it. Each "
+        "differs from that run's (any Claude model counts as the same while route_run says "
+        "`claude`), or (security only) 60 days have passed since it. Each "
         "repository also names its `open_audit` issue (null when none is open). `due` "
         "lists the due audits in order: most merges since their last run first, then the "
         "oldest last run; each carries `estimate_tokens`, the mean tokens of past runs of "
