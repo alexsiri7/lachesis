@@ -13,7 +13,7 @@ import re
 import ssl
 import weakref
 from collections.abc import Callable, Iterator
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, TypedDict, cast
 from urllib.parse import quote
 
 import httpx
@@ -399,6 +399,24 @@ def _listing_gate() -> asyncio.Semaphore:
     return gate
 
 
+def _listed(item: dict[str, Any]) -> dict[str, Any]:
+    """The fields of one listing item that :class:`IssueSummary` reports."""
+    return {
+        "number": item["number"],
+        "title": item["title"],
+        "url": item["html_url"],
+        "body": item.get("body") or "",
+        "state": item["state"],
+        "labels": [lb["name"] for lb in item.get("labels", [])],
+        "is_pull_request": "pull_request" in item,
+        "merged": bool((item.get("pull_request") or {}).get("merged_at")),
+        "created_at": item.get("created_at"),
+        "updated_at": item.get("updated_at"),
+        "closed_at": item.get("closed_at"),
+        "state_reason": item.get("state_reason"),
+    }
+
+
 def _page_bound(batch: list[dict[str, Any]]) -> int:
     """How many pages the listing whose first page is *batch* can run to: the highest
     number on it, a page per hundred. It only overshoots, by the numbers of deleted issues
@@ -406,6 +424,16 @@ def _page_bound(batch: list[dict[str, Any]]) -> int:
     highest = max((int(item.get("number") or 0) for item in batch), default=0)
     return min(-(-highest // _ISSUES_PAGE_SIZE), _ISSUES_MAX_SPECULATIVE_PAGES)
 
+
+# The last answer to each listing page, sent back to GitHub as If-None-Match. A 304 does
+# not count against the hourly request limit, so re-reading a whole history costs only the
+# pages that changed. Only what a listing reports is kept; a restart reads afresh.
+_listing_pages: dict[tuple[str, int], tuple[str, list[dict[str, Any]]]] = {}
+
+# What GitHub says about a refusal, to tell the hourly limit from the concurrency one.
+_LIMIT_HEADERS = tuple(f"x-ratelimit-{name}" for name in ("resource", "remaining", "reset")) + (
+    "retry-after",
+)
 
 _shared_listings: contextvars.ContextVar[dict[str, asyncio.Task[list[IssueSummary]]] | None] = (
     contextvars.ContextVar("_shared_listings", default=None)
@@ -464,21 +492,32 @@ async def _list_all_issues(repo: str) -> list[IssueSummary]:
     async with _client() as http:
 
         async def fetch(page: int) -> list[dict[str, Any]]:
+            key = (repo.lower(), page)
+            cached = _listing_pages.get(key)
+            headers = _headers()
+            if cached:
+                headers["If-None-Match"] = cached[0]
             async with gate:
                 resp = await http.get(
                     f"{_BASE_URL}/repos/{repo}/issues",
-                    headers=_headers(),
+                    headers=headers,
                     params={"state": "all", "per_page": _ISSUES_PAGE_SIZE, "page": page},
                 )
+            if cached and resp.status_code == 304:
+                return cached[1]
             if not resp.is_success:
                 logger.warning(
-                    "github.list_all_issues failed repo=%s page=%s status=%s",
+                    "github.list_all_issues failed repo=%s page=%s status=%s %s body=%s",
                     repo,
                     page,
                     resp.status_code,
+                    " ".join(f"{h}={resp.headers.get(h)}" for h in _LIMIT_HEADERS),
+                    resp.text[:_ERROR_BODY_CHARS],
                 )
                 resp.raise_for_status()
-            batch: list[dict[str, Any]] = resp.json()
+            batch = [_listed(item) for item in resp.json()]
+            if etag := resp.headers.get("etag"):
+                _listing_pages[key] = (etag, batch)
             return batch
 
         batch = await fetch(1)
@@ -503,23 +542,8 @@ async def _list_all_issues(repo: str) -> list[IssueSummary]:
             page += 1
             batch = await fetch(page)
             items.extend(batch)
-    return [
-        {
-            "number": item["number"],
-            "title": item["title"],
-            "url": item["html_url"],
-            "body": item.get("body") or "",
-            "state": item["state"],
-            "labels": [lb["name"] for lb in item.get("labels", [])],
-            "is_pull_request": "pull_request" in item,
-            "merged": bool((item.get("pull_request") or {}).get("merged_at")),
-            "created_at": item.get("created_at"),
-            "updated_at": item.get("updated_at"),
-            "closed_at": item.get("closed_at"),
-            "state_reason": item.get("state_reason"),
-        }
-        for item in items
-    ]
+    # Copies: a caller may change what it gets, and the cached pages must not change.
+    return [cast(IssueSummary, {**item, "labels": list(item["labels"])}) for item in items]
 
 
 async def find_open_pr(repo: str, head_prefix: str) -> dict[str, Any] | None:

@@ -1402,6 +1402,57 @@ async def test_sharing_listings_cancels_a_listing_left_running(
     await asyncio.wait_for(cancelled.wait(), timeout=1)
 
 
+def _with_etags(pages: dict[int, list[dict]]):
+    """A callback answering 304 to an If-None-Match naming the page's current ETag."""
+    seen: list[tuple[int, str | None]] = []
+
+    def page(request: httpx.Request) -> httpx.Response:
+        number = int(request.url.params["page"])
+        etag = f'"{number}-{len(pages[number])}-{pages[number][0]["state"]}"'
+        sent = request.headers.get("if-none-match")
+        seen.append((number, sent))
+        if sent == etag:
+            return httpx.Response(304, headers={"ETag": etag})
+        return httpx.Response(200, json=pages[number], headers={"ETag": etag})
+
+    return page, seen
+
+
+async def test_list_all_issues_reuses_unchanged_pages_and_rereads_changed_ones(
+    httpx_mock: HTTPXMock,
+) -> None:
+    pages = {1: _newest_first(150, 1), 2: _newest_first(150, 2)}
+    page, seen = _with_etags(pages)
+    httpx_mock.add_callback(page, is_reusable=True)
+
+    first = await list_all_issues("owner/etags")
+    first[0]["labels"].append("changed by the caller")
+    pages[2][0]["state"] = "closed"
+    second = await list_all_issues("owner/etags")
+
+    assert [item["number"] for item in second] == list(range(150, 0, -1))
+    assert second[0]["labels"] == []
+    assert second[100]["state"] == "closed"
+    assert [sent for _, sent in sorted(seen[:2])] == [None, None]
+    assert all(sent for _, sent in seen[2:]) and len(seen) == 4
+
+
+async def test_list_all_issues_logs_what_github_says_about_a_refusal(
+    httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    httpx_mock.add_response(
+        status_code=403,
+        headers={"x-ratelimit-remaining": "0", "x-ratelimit-resource": "core"},
+        json={"message": "API rate limit exceeded"},
+    )
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await list_all_issues("owner/refused")
+
+    assert "x-ratelimit-remaining=0" in caplog.text
+    assert "API rate limit exceeded" in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # list_open_issues
 # ---------------------------------------------------------------------------
