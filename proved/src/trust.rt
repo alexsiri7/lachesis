@@ -25,7 +25,7 @@ pub fn trust_level(runs: &[Run]) -> Option<u8>
         end += 1;
         let past = &runs[..end];
         if is_lost(level, past) {
-            level = None;
+            level = lowered(level, past);
             start = end;
         } else {
             level = raised(level, past, &runs[start..end]);
@@ -44,7 +44,21 @@ fn is_lost(level: Option<u8>, past: &[Run]) -> bool
     }
 }
 
-/// `since` has the runs since trust was last lost.
+/// The largest size, up to this level, that still holds.
+#[total]
+fn lowered(level: Option<u8>, past: &[Run]) -> Option<u8>
+    ensures { result ≡ specs.lowered (specs.reverse past.now) level None specs.sizes }
+{
+    let mut kept = None;
+    for &size in &SIZES {
+        if !is_above(size, level) && holds(size, past) {
+            kept = Some(size);
+        }
+    }
+    kept
+}
+
+/// `since` has the runs since trust was last lost at any size.
 #[total]
 fn raised(level: Option<u8>, past: &[Run], since: &[Run]) -> Option<u8>
     ensures { result ≡ specs.raised (specs.reverse past.now) (specs.reverse since.now) level specs.sizes }
