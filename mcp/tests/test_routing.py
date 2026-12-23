@@ -416,6 +416,20 @@ def test_an_antigravity_trial_runs_when_only_the_trial_share_is_spent() -> None:
     assert (held["via"], held["model"]) == ("allowance", "claude")
 
 
+def test_a_trusted_antigravity_model_goes_first_only_on_sized_routine_work() -> None:
+    agy = "antigravity/gemini-4-neon-high"
+    runs = _sized(agy, "triage", 1, 1)
+    closed = {_REPO: set(range(1, 6))}
+
+    def via(size: int | None, emergency: bool = False) -> str:
+        args = ("triage", runs, closed, _fuel(), _CLAUDE_PRICE, emergency)
+        return route(*args, size=size, antigravity=[agy])["via"]
+
+    assert via(1) == "antigravity"
+    assert via(None) == "allowance"
+    assert via(1, emergency=True) == "allowance"
+
+
 def test_prices_are_reported_cost_over_total_tokens_per_million() -> None:
     runs = [
         _run(1, cost_usd=0.002, tokens_in=1500, tokens_out=500),
