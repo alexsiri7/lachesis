@@ -25,7 +25,7 @@ from .requirements import (
     SPEC_GAP_LABEL,
     _resolve_repo,
 )
-from .routing import route_run
+from .routing import CLAUDE, is_claude, route_run
 from .specs import ACCEPTANCE_TESTS_COLOR, ACCEPTANCE_TESTS_LABEL, SPECS_DIR
 
 logger = logging.getLogger(__name__)
@@ -174,6 +174,12 @@ def _last(runs: list[dict[str, Any]], *, successful: bool = False) -> dict[str, 
     return chosen[-1] if chosen else None
 
 
+def _same_auditor(ran: str, routed: str) -> bool:
+    """Whether a run on *ran* counts as one on *routed*, the model route_run names. A run
+    reports its concrete Claude model, where the route may say only ``claude``."""
+    return ran == routed or (routed == CLAUDE and is_claude(ran))
+
+
 def _due(
     kind: str,
     runs: list[dict[str, Any]],
@@ -189,7 +195,7 @@ def _due(
     merged = _merged_since(listing, success["finished_at"] if success else None)
     if last is None or last["outcome"] == "failed" or success is None:
         return True, merged
-    if merged or success["model"] != model:
+    if merged or not _same_auditor(success["model"], model):
         return True, merged
     if kind == "security" and now - success["finished_at"] >= SECURITY_INTERVAL:
         return True, merged
