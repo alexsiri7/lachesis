@@ -3,11 +3,12 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ◌-◌, ◌≤◌
 from Rattle.rules.crate.given use
-    done-is_done-given, trust-five_clean-given, trust-holds-given, trust-raised-given, trust-trust_level-given
+    done-is_done-given, trust-five_clean-given, trust-holds-given, trust-lowered-given, trust-raised-given,
+    trust-trust_level-given
 from Rattle.rules.crate.proofs.Done use RestDone
 from Rattle.rules.crate.proofs.Trust use Clean, Counted, Replayed, newest
-from Rattle.rules.specs use AllLandedOrGone, SomeLanded, raised, reverse, sizes
-from RattleGenerated.Prelude use leb, length, ◌≡◌, ◌↔◌
+from Rattle.rules.specs use AllLandedOrGone, SomeLanded, lowered, raised, reverse, sizes
+from RattleGenerated.Prelude use None, leb, length, ◌≡◌, ◌↔◌
 
 -- The answer for the whole list is the answer for what is left of it.
 abbrev pub done-is_done {𝓁} : done-is_done-given {𝓁, _}
@@ -32,6 +33,12 @@ trust-five_clean = record {
 }
 
 -- Going on from here gives what going through all the sizes gives.
+abbrev pub trust-lowered {𝓁} : trust-lowered-given {𝓁, _}
+trust-lowered = record {
+  loop-size = λ now. lowered (reverse now.past.now) now.args.level now.kept now.size-iterator
+      ≡ lowered (reverse now.past.now) now.args.level None sizes;
+}
+
 abbrev pub trust-raised {𝓁} : trust-raised-given {𝓁, _}
 trust-raised = record {
   loop-size = λ now. raised (reverse now.past.now) (reverse now.since.now) now.level now.size-iterator
