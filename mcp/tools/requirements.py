@@ -115,9 +115,11 @@ question saying in its context what the extra spend would deliver; it blocks no 
 keep working within the cap.
 
 At the end of every run on an issue, call report_usage with the issue, the model, tokens
-in and out, and the kind of work: triage, summarising, audit, tests, implementation or
-spec work. Give its cost in dollars for a model paid per token, such as an overflow run
-through Requesty; leave it out for a run on the Claude allowance.
+in and out, and the kind of work: triage, summarising, audit, review, tests,
+implementation or spec work. A review of a pull request is a review, not an audit, and
+names the pull request's number as the issue. Give its cost in dollars for a model paid
+per token, such as an overflow run through Requesty; leave it out for a run on the Claude
+allowance.
 
 When review sends a run's work back for changes, when you retry a failed run, or when an
 audit finds a gap in work done on an issue, call report_run_outcome with the issue, the

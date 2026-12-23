@@ -1033,7 +1033,9 @@ def list_notes(
 # lachesis_usage_reports
 # ---------------------------------------------------------------------------
 
-UsageKind = Literal["triage", "summarising", "audit", "tests", "implementation", "spec work"]
+UsageKind = Literal[
+    "triage", "summarising", "audit", "review", "tests", "implementation", "spec work"
+]
 
 
 def record_usage_report(

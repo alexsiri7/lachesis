@@ -303,3 +303,52 @@ async def test_failed_trial_redone(lachesis: Lachesis) -> None:
 
     assert redo["model"] == OPUS
     assert not redo.get("trial")
+
+
+async def _review_scores(lachesis: Lachesis, *, closed: bool) -> dict[str, Any]:
+    """The scores by kind of a model with five clean reviews, each of its own pull request."""
+    factory = await Factory(lachesis).start()
+    for number in range(1, 6):
+        url = f"https://github.com/{REPO}/pull/{number}"
+        merged_at = NOW.isoformat() if closed else None
+        factory.items[number] = {
+            **_issue(number, closed=closed),
+            "html_url": url,
+            "pull_request": {"html_url": url, "merged_at": merged_at},
+        }
+    factory._publish()
+    for number in range(1, 6):
+        await _ok(
+            lachesis,
+            "report_usage",
+            {
+                "repo": REPO,
+                "issue": number,
+                "model": SONNET,
+                "kind": "review",
+                "tokens_in": 50,
+                "tokens_out": 50,
+                "account": "factory",
+            },
+        )
+    [entry] = (await _ok(lachesis, "read_scorecard", {}))["models"]
+    return {score["kind"]: score for score in entry["kinds"]}
+
+
+@scenario("model-routing", "Reviews do not count as audits")
+async def test_reviews_do_not_count_as_audits(lachesis: Lachesis) -> None:
+    scores = await _review_scores(lachesis, closed=True)
+
+    assert scores["review"]["merged_without_rework"] == 5
+    assert scores["review"]["trusted"] is True
+    assert scores["audit"]["runs"] == 0
+    assert scores["audit"]["trusted"] is False
+
+
+@scenario("model-routing", "Review of an open pull request")
+async def test_review_of_an_open_pull_request(lachesis: Lachesis) -> None:
+    scores = await _review_scores(lachesis, closed=False)
+
+    assert scores["review"]["runs"] == 5
+    assert scores["review"]["merged_without_rework"] == 0
+    assert scores["review"]["trusted"] is False

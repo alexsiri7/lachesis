@@ -3240,8 +3240,9 @@ async def test_get_initial_instructions_says_every_run_reports_its_usage() -> No
     result = await get_initial_instructions()
 
     assert "At the end of every run on an issue, call report_usage" in result
-    assert "leave it out for a run on the Claude allowance" in result
-    assert "tests, implementation or\nspec work." in result
+    assert "leave it out for a run on the Claude\nallowance" in result
+    assert "audit, review, tests,\nimplementation or spec work." in result
+    assert "A review of a pull request is a review, not an audit" in result
 
 
 async def test_get_initial_instructions_says_to_estimate_every_issue() -> None:

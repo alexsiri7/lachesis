@@ -23,15 +23,28 @@ def failed(run: dict[str, Any]) -> bool:
     return run["rework"] + run["retries"] + run["audit_findings"] > 0
 
 
+def _pulls_key(repo: str) -> str:
+    """The key of *repo*'s closed pull requests in what :func:`closed_issues` returns,
+    beside *repo* itself for its closed issues."""
+    return f"{repo}/pulls"
+
+
+def _merged(run: dict[str, Any], closed: dict[str, set[int]]) -> bool:
+    """Return whether *run*'s work is over: its issue closed or, for a review, which names
+    the pull request it read, that pull request merged or closed."""
+    repo = run["repo_name"]
+    key = _pulls_key(repo) if run["kind"] == "review" else repo
+    return run["issue"] in closed.get(key, set())
+
+
 def _judge(runs: list[dict[str, Any]], closed: dict[str, set[int]]) -> list[tuple[int, bool]]:
     """Return *runs* judged in order, each its size and True for clean: merged with no
     failure reported, or failed once any is. Runs on open issues with no failure are not
     yet judged; a run on an issue never sized counts at the smallest size."""
     judged: list[tuple[int, bool]] = []
     for run in runs:
-        merged = run["issue"] in closed.get(run["repo_name"], set())
         clean = not failed(run)
-        if merged or not clean:
+        if _merged(run, closed) or not clean:
             judged.append((run["size"] or db.SIZES[0], clean))
     return judged
 
@@ -40,9 +53,7 @@ def _totals(runs: list[dict[str, Any]], closed: dict[str, set[int]]) -> dict[str
     return {
         "runs": len(runs),
         "merged_without_rework": sum(
-            1
-            for run in runs
-            if run["issue"] in closed.get(run["repo_name"], set()) and not run["rework"]
+            1 for run in runs if _merged(run, closed) and not run["rework"]
         ),
         "retries": sum(run["retries"] for run in runs),
         "audit_findings": sum(run["audit_findings"] for run in runs),
@@ -56,9 +67,7 @@ def _per_point(sized: list[dict[str, Any]], closed: dict[str, set[int]]) -> dict
     """Tokens and cost of the *sized* runs per point delivered: the sizes of their issues
     that merged, each issue counted once. None while none merged."""
     delivered = {
-        (run["repo_name"], run["issue"]): run["size"]
-        for run in sized
-        if run["issue"] in closed.get(run["repo_name"], set())
+        (run["repo_name"], run["issue"]): run["size"] for run in sized if _merged(run, closed)
     }
     points = sum(delivered.values())
     tokens = sum(run["tokens_in"] + run["tokens_out"] for run in sized)
@@ -100,7 +109,8 @@ def _kind_score(runs: list[dict[str, Any]], closed: dict[str, set[int]]) -> dict
 
 def scorecard(runs: list[dict[str, Any]], closed: dict[str, set[int]]) -> list[dict[str, Any]]:
     """Score each model with *runs* at every kind of work and every issue size, a run being
-    merged once its issue is in *closed* for its repository.
+    merged once its issue (for a review, its pull request) is in *closed*, as
+    :func:`closed_issues` returns it.
 
     A run is judged clean once merged with no failure reported, failed once any is; runs
     on open issues with no failure are not yet judged. A model is trusted for a kind when
@@ -148,7 +158,8 @@ async def report_run_outcome(
 async def closed_issues(
     runs: list[dict[str, Any]], deadline: float | None = None
 ) -> dict[str, set[int]]:
-    """Return the closed issue numbers of every repository with *runs*, read from GitHub.
+    """Return the closed issue numbers of every repository with *runs*, read from GitHub,
+    and under :func:`_pulls_key` its closed pull requests, which reviews are judged by.
 
     With a *deadline* (event loop time), a repository not listed by then, or whose listing
     fails, is left out; without one, a failed listing raises, so no run is judged unmerged
@@ -166,15 +177,16 @@ async def closed_issues(
             return None
 
     listings = await asyncio.gather(*(listing(repo) for repo in repos))
-    return {
-        repo: {
-            item["number"]
-            for item in issues
-            if not item["is_pull_request"] and item["state"] == "closed"
-        }
-        for repo, issues in zip(repos, listings, strict=True)
-        if issues is not None
-    }
+    closed: dict[str, set[int]] = {}
+    for repo, items in zip(repos, listings, strict=True):
+        if items is None:
+            continue
+        closed[repo], closed[_pulls_key(repo)] = set(), set()
+        for item in items:
+            if item["state"] == "closed":
+                key = _pulls_key(repo) if item["is_pull_request"] else repo
+                closed[key].add(item["number"])
+    return closed
 
 
 async def read_scorecard() -> dict[str, Any]:
