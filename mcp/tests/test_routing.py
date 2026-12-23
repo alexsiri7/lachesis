@@ -416,6 +416,22 @@ def test_an_antigravity_trial_runs_when_only_the_trial_share_is_spent() -> None:
     assert (held["via"], held["model"]) == ("allowance", "claude")
 
 
+def test_the_antigravity_model_with_the_fewest_runs_of_the_kind_trials() -> None:
+    hydrogen, neon = "antigravity/gemini-4-hydrogen-high", "antigravity/gemini-4-neon-high"
+
+    def model(runs: list[dict[str, Any]]) -> str:
+        args = ("triage", runs, _CLOSED, _fuel(), _CLAUDE_PRICE, False)
+        return route(*args, size=1, antigravity=[hydrogen, neon])["model"]
+
+    hydrogen_triage = _sized(hydrogen, "triage", 1, 1, count=1)
+    neon_summaries = _sized(neon, "summarising", 1, 2, count=2)
+    neon_triage = _sized(neon, "triage", 1, 4, count=1)
+
+    assert model([]) == "gemini-4-hydrogen-high"
+    assert model(hydrogen_triage + neon_summaries) == "gemini-4-neon-high"
+    assert model(hydrogen_triage + neon_triage) == "gemini-4-hydrogen-high"
+
+
 def test_a_trusted_antigravity_model_goes_first_only_on_sized_routine_work() -> None:
     agy = "antigravity/gemini-4-neon-high"
     runs = _sized(agy, "triage", 1, 1)
