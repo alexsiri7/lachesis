@@ -3,7 +3,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
 from Rattle.rules.specs use
-    IsSize, failures, five_clean, holds, is_above, is_lost, keep, raised, replay, replay_from, sizes
+    IsSize, failures, five_clean, holds, is_above, is_lost, keep, lowered, raised, replay, replay_from, sizes
 from Rattle.rules.types use trust-Run as Run
 from RattleGenerated.Prelude use
     Bool, List, None, Option, Some, [], cond, eqb, false, inl, inr, leb, length, ltb, not, true, ◌&&◌, ◌++◌, ◌∷◌,
@@ -216,6 +216,26 @@ raised_stands past since level (size ∷ larger) stands are =
       ])
       (λ i it at. are (suc i) it at)
 
+last_of_two : (a b : Bool) → (a && b) ≡ true → b ≡ true
+last_of_two a true both = refl
+last_of_two true false both = both
+last_of_two false false both = both
+
+pub lowered_stands : (past : List Run) (level kept : Option ℕ) (left : List ℕ)
+    → Stands kept past
+    → ((i size : ℕ) → get_elem? left i ≡ Some size → IsSize size)
+    → Stands (lowered past level kept left) past
+lowered_stands past level kept [] stands are = stands
+lowered_stands past level kept (size ∷ larger) stands are =
+    let fits : Bool = not (is_above size level) && holds size past in
+    lowered_stands past level (cond fits (Some size) kept) larger
+      (λ it at. elim (picked fits size kept it at) [
+        | inl (is, same) ↦ subst (λ n. IsSize n × (holds n past ≡ true)) same
+            (are 0 size refl, last_of_two (not (is_above size level)) (holds size past) is)
+        | inr old ↦ stands it old
+      ])
+      (λ i it at. are (suc i) it at)
+
 still_holds : (level : Option ℕ) (size : ℕ) (past : List Run)
     → is_lost level past ≡ false → level ≡ Some size → holds size past ≡ true
 still_holds level size past kept at =
@@ -243,17 +263,20 @@ unrolled runs level start end x found (_, _, _, same) =
 pub after_loss : (runs : List Run) (level : Option ℕ) (start end : ℕ) (x : Run)
     → end < length runs → get_elem? runs end ≡ Some x
     → is_lost level (newest (end + 1) runs) ≡ true
-    → Replayed runs level start end → Replayed runs None (end + 1) (end + 1)
+    → Replayed runs level start end
+    → Replayed runs (lowered (newest (end + 1) runs) level None sizes) (end + 1) (end + 1)
 after_loss runs level start end x within found lost before =
     let past = newest end runs in
     let since = newest_from start end runs in
     let later = drop (end + 1) runs in
     let grown : newest (end + 1) runs ≡ x ∷ past = newest_next runs end x found in
     let lost' : is_lost level (x ∷ past) ≡ true = ap (is_lost level) (sym grown) ∙ lost in
-    (omega, omega, (λ size at. absurd (cc only at)),
-      ap (λ it. replay_from None it (newest_from (end + 1) (end + 1) runs) later) grown
-      ∙ ap (λ it. replay_from None (x ∷ past) it later) (newest_from_end runs (end + 1) omega)
-      ∙ sym (ap (λ it. cond it (replay_from None (x ∷ past) [] later)
+    let level' : Option ℕ = lowered (x ∷ past) level None sizes in
+    (omega, omega,
+      lowered_stands (newest (end + 1) runs) level None sizes (λ size at. absurd (cc only at)) (λ i size at. (i, at)),
+      ap (λ it. replay_from (lowered it level None sizes) it (newest_from (end + 1) (end + 1) runs) later) grown
+      ∙ ap (λ it. replay_from level' (x ∷ past) it later) (newest_from_end runs (end + 1) omega)
+      ∙ sym (ap (λ it. cond it (replay_from level' (x ∷ past) [] later)
           (replay_from (raised (x ∷ past) (x ∷ since) level sizes) (x ∷ past) (x ∷ since) later)) lost')
       ∙ unrolled runs level start end x found before)
 
@@ -278,7 +301,7 @@ after_run runs level start end x within found kept (ordered, inside, stands, sam
       ap (λ it. replay_from (raised it (newest_from start (end + 1) runs) level sizes) it
           (newest_from start (end + 1) runs) later) grown
       ∙ ap (λ it. replay_from (raised (x ∷ past) it level sizes) (x ∷ past) it later) grown_since
-      ∙ sym (ap (λ it. cond it (replay_from None (x ∷ past) [] later)
+      ∙ sym (ap (λ it. cond it (replay_from (lowered (x ∷ past) level None sizes) (x ∷ past) [] later)
           (replay_from (raised (x ∷ past) (x ∷ since) level sizes) (x ∷ past) (x ∷ since) later)) kept')
       ∙ unrolled runs level start end x found (ordered, inside, stands, same))
 
@@ -291,7 +314,7 @@ there (x ∷ rest) (suc i) within = there rest i (omega only within)
 pub after_turn : (runs : List Run) (level level' : Option ℕ) (start start' end next : ℕ) (past : List Run) (lost : Bool)
     → end < length runs → next ≡ end + 1 → past ≡ take next runs → lost ≡ is_lost level (reverse past)
     → Replayed runs level start end
-    → ((lost ≡ true) × (level' ≡ None) × (start' ≡ next))
+    → ((lost ≡ true) × (level' ≡ lowered (reverse past) level None sizes) × (start' ≡ next))
       ⊎ ((since : List Run) × (lost ≡ false) × (since ≡ drop start (take next runs))
         × (level' ≡ raised (reverse past) (reverse since) level sizes) × (start' ≡ start))
     → Replayed runs level' start' next
@@ -300,9 +323,13 @@ after_turn runs level level' start start' end next past lost within next-is past
     let gone : is_lost level (newest (end + 1) runs) ≡ true =
         ap (λ n. is_lost level (newest n runs)) (sym next-is)
         ∙ ap (λ it. is_lost level (reverse it)) (sym past-is) ∙ sym lost-is ∙ it_is in
+    let level-is' : level' ≡ lowered (newest (end + 1) runs) level None sizes =
+        level-is
+        ∙ ap (λ it. lowered (reverse it) level None sizes) past-is
+        ∙ ap (λ n. lowered (newest n runs) level None sizes) next-is in
     subst (Replayed runs level' start') (sym next-is)
       (subst (λ it. Replayed runs level' it (end + 1)) (sym (start-is ∙ next-is))
-        (subst (λ it. Replayed runs it (end + 1) (end + 1)) (sym level-is)
+        (subst (λ it. Replayed runs it (end + 1) (end + 1)) (sym level-is')
           (after_loss runs level start end x within found gone before)))
 after_turn runs level level' start start' end next past lost within next-is past-is lost-is before
     (inr (since, still, since-is, level-is, start-is)) =
