@@ -1,4 +1,4 @@
-"""Google Antigravity as a second capacity source: trials, and the work Claude cannot take."""
+"""Google Antigravity as a second capacity source: trials, and the work it is trusted for."""
 
 from __future__ import annotations
 
@@ -131,18 +131,28 @@ async def test_antigravity_trials_outside_the_trial_share(lachesis: Lachesis) ->
     assert routed["trial"] is True
 
 
-@scenario("model-routing", "Claude keeps trusted work")
-async def test_claude_keeps_trusted_work(lachesis: Lachesis) -> None:
+@scenario("model-routing", "Trusted Antigravity model goes first")
+async def test_trusted_antigravity_model_goes_first(lachesis: Lachesis) -> None:
     await _factory(lachesis, claude_used_percent=10)
     await _clean_triage_runs(lachesis, 5)
 
     routed = await _ok(lachesis, "route_run", {"kind": "triage", "size": 1})
 
-    assert routed["via"] == "allowance"
-    assert routed["model"] == "claude"
-    assert {"model": f"antigravity/{AGY}", "trial": False} in [
-        {"model": c["model"], "trial": c["trial"]} for c in routed["candidates"]
-    ]
+    assert routed["via"] == "antigravity"
+    assert routed["model"] == AGY
+    assert routed["trial"] is False
+
+
+@scenario("model-routing", "Claude keeps unsized work and emergencies")
+async def test_claude_keeps_unsized_work_and_emergencies(lachesis: Lachesis) -> None:
+    await _factory(lachesis, claude_used_percent=10)
+    await _clean_triage_runs(lachesis, 5)
+
+    for arguments in ({"kind": "triage"}, {"kind": "triage", "size": 1, "emergency": True}):
+        routed = await _ok(lachesis, "route_run", arguments)
+
+        assert routed["via"] == "allowance"
+        assert routed["model"] == "claude"
 
 
 @scenario("model-routing", "Antigravity when Claude is short")
