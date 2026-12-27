@@ -1,6 +1,0 @@
-[build]
-dockerfilePath = "mcp/Dockerfile"
-
-[deploy]
-healthcheckPath = "/ping"
-healthcheckTimeout = 60
