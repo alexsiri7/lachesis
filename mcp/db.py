@@ -1165,7 +1165,7 @@ def list_runs(
     sql = text(
         """
         SELECT r.id, r.repo_name, r.issue, r.model, r.kind,
-               r.tokens_in, r.tokens_out, r.cost_usd, r.account, s.size,
+               r.tokens_in, r.tokens_out, r.cost_usd, r.account, r.created_at, s.size,
                COUNT(o.id) FILTER (WHERE o.outcome = 'rework') AS rework,
                COUNT(o.id) FILTER (WHERE o.outcome = 'retry') AS retries,
                COUNT(o.id) FILTER (WHERE o.outcome = 'audit_finding') AS audit_findings

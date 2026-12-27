@@ -1,0 +1,11 @@
+{% if c.error %}<p class="bad small">The factory's runs could not be read.</p>{% else %}
+<p class="figure" data-runs-last-day="{{ c.last_day.count }}">{{ c.last_day.count }}</p>
+<p class="small muted">{{ "run" if c.last_day.count == 1 else "runs" }} in the last 24 hours{% if c.last_day.tokens %}, {{ c.last_day.tokens | short }} tokens{% endif %}</p>
+{% if c.listed %}
+<ul class="rows small">
+  {% for r in c.listed[:3] %}
+  <li class="split"><span>{{ r.kind }}, {{ r.repo_name.split("/")[-1] }} #{{ r.issue }}</span><span class="muted">{{ r.created_at | ago }}</span></li>
+  {% endfor %}
+</ul>
+{% else %}<p class="small attention">No run in the last {{ c.days }} days.</p>{% endif %}
+{% endif %}

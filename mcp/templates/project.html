@@ -1,0 +1,76 @@
+{% extends "page.html" %}
+{% from "issues.html" import issue_list %}
+{% from "question.html" import question %}
+{% block heading %}<h1>{{ title }}</h1>
+<p class="small"><a href="https://github.com/{{ repo }}" target="_blank" rel="noopener">{{ repo }} on GitHub</a></p>{% endblock %}
+{% block area %}
+{% macro unread(part, name) %}<p class="bad">The {{ name }} could not be read: {{ c.errors[part] }}.</p>{% endmacro %}
+{% if c.questions %}
+<section id="questions">
+  <h2>Waiting on you ({{ c.questions | length }})</h2>
+  <ul>{% for q in c.questions %}{{ question(q) }}{% endfor %}</ul>
+</section>
+{% endif %}
+
+<section id="backlog" class="panel">
+  <h2>Backlog{% if c.backlog is not none %} ({{ c.backlog | length }}){% endif %}</h2>
+  {% if c.backlog is none %}{{ unread("backlog", "backlog") }}
+  {% elif c.backlog %}{{ issue_list(repo, c.backlog) }}
+  {% else %}<p class="muted">No open issues.</p>{% endif %}
+</section>
+
+{% if c.specs is none %}<section id="spec-changes" class="panel">{{ unread("specs", "spec changes") }}</section>
+{% else %}
+{% if c.specs.gaps %}
+<section id="spec-gaps" class="panel">
+  <h2>Open spec gaps</h2>
+  <ul class="small">
+    {% for capability, count in c.specs.gaps.items() %}
+    <li class="split" data-capability="{{ capability }}" data-open="{{ count }}"><span>{{ capability }}</span><span class="muted">{{ count }} open</span></li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% if c.specs.changes %}
+<section id="spec-changes" class="panel">
+  <h2>Spec changes</h2>
+  {% for status in ["in-progress", "none", "unreadable", "idea", "done", "dropped"] %}
+  {% set changes = c.specs.changes | selectattr("status", "equalto", status) | list %}
+  {% if changes %}
+  <details{% if status == "in-progress" %} open{% endif %}>
+    <summary>{{ "no issues" if status == "none" else status }} ({{ changes | length }})</summary>
+    <ul class="small">
+      {% for change in changes %}
+      <li class="split" data-spec-change="{{ change.number }}" data-status="{{ change.status }}">
+        <span><a href="{{ change.url }}" target="_blank" rel="noopener">#{{ change.number }}</a> {{ change.title }}</span>
+        <span class="muted">{{ change.issue_count }} issue{% if change.issue_count != 1 %}s{% endif %}</span></li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  {% endfor %}
+</section>
+{% endif %}
+{% endif %}
+
+{% if c.requirements is none or c.requirements %}
+<section id="requirements" class="panel">
+  <h2>Requirement files</h2>
+  {% if c.requirements is none %}{{ unread("requirements", "requirement files") }}{% else %}
+  {% for status, reqs in c.requirements | groupby("status") %}
+  <h3>{{ status }} ({{ reqs | length }})</h3>
+  {% for req in reqs %}
+  <details data-requirement="{{ req.id }}" data-status="{{ req.status }}">
+    <summary class="small"><span class="mono muted">{{ req.id }}</span> {{ req.title }}
+      <span class="muted">{{ "1 issue" if req.github_issue else "0 issues" }}</span></summary>
+    {% if req.why %}<h3>Why</h3><pre class="small">{{ req.why }}</pre>{% endif %}
+    {% if req.what %}<h3>What</h3><pre class="small">{{ req.what }}</pre>{% endif %}
+    {% if req.issue %}<p class="small"><a href="{{ req.issue.url }}" target="_blank" rel="noopener">#{{ req.issue.number }}</a> {{ req.issue.state }}</p>
+    {% elif req.github_issue %}<p class="small muted">#{{ req.github_issue }} (details unavailable)</p>{% endif %}
+  </details>
+  {% endfor %}
+  {% endfor %}
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

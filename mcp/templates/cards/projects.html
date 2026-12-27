@@ -1,0 +1,15 @@
+{% if c.error %}<p class="bad small">The projects could not be read.</p>
+{% elif not c.projects %}<p class="small">No repos registered yet.</p>
+{% else %}
+<ul class="projects small">
+  {% for p in c.projects %}
+  <li><a data-project="{{ p.repo }}" href="/web/projects/{{ p.repo }}"{% if p.counts %} data-open="{{ p.counts.open }}"{% endif %}>
+    <span>{{ p.name }}</span>
+    <span class="muted num">
+      {%- if p.error %}<span class="bad">{{ p.error }}</span>
+      {%- elif p.counts %}{% if p.counts.waiting %}<span class="attention">{{ p.counts.waiting }} on you</span>, {% endif %}
+      {%- if p.counts.in_progress %}{{ p.counts.in_progress }} running, {% endif %}{{ p.counts.open }} open{% endif %}</span>
+  </a></li>
+  {% endfor %}
+</ul>
+{% endif %}

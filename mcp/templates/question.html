@@ -1,0 +1,19 @@
+{% macro question(q) %}
+<li class="panel" id="question-{{ q.id }}" data-question="{{ q.id }}" data-waited="{{ q.waited }}">
+  <p class="small muted">{{ q.repo_name }}, waiting {{ q.waited }}</p>
+  <pre>{{ q.question }}</pre>
+  {% if q.options %}
+  <ul class="small">{% for option in q.options %}<li>• {{ option }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if q.context %}<pre class="small muted">{{ q.context }}</pre>{% endif %}
+  <p class="small muted">{{ q.kind | replace("_", " ") }} question
+    {%- if q.capability %} on {{ q.capability }}{% endif %}
+    {%- if q.spec_change %} on spec change #{{ q.spec_change }}{% endif %}
+    {%- if q.milestone %} on milestone {{ q.milestone }}{% endif %}
+    {%- if q.issue %} on issue #{{ q.issue }}{% endif %}
+    {%- if q.blocks %}, blocking
+      {%- for n in q.blocks %} <a data-blocks="{{ n }}" href="https://github.com/{{ q.repo_name }}/issues/{{ n }}" target="_blank" rel="noopener">#{{ n }}</a>{% endfor %}
+    {%- endif %}</p>
+  <a class="button" data-discuss="{{ q.id }}" href="{{ q.discuss_url }}" target="_blank" rel="noopener">Discuss in Claude</a>
+</li>
+{% endmacro %}

@@ -1253,12 +1253,24 @@ async def ping(request: Request) -> JSONResponse:
 # ---------------------------------------------------------------------------
 # Web UI routes
 # ---------------------------------------------------------------------------
-from web import web_callback, web_index, web_login, web_logout  # noqa: E402
+from web import (  # noqa: E402
+    web_area,
+    web_callback,
+    web_card,
+    web_index,
+    web_login,
+    web_logout,
+    web_project,
+)
 
 mcp.custom_route("/web/", methods=["GET"])(web_index)
 mcp.custom_route("/web/login", methods=["GET"])(web_login)
 mcp.custom_route("/web/callback", methods=["GET"])(web_callback)
 mcp.custom_route("/web/logout", methods=["GET"])(web_logout)
+mcp.custom_route("/web/cards/{area}", methods=["GET"])(web_card)
+mcp.custom_route("/web/projects/{owner}/{name}", methods=["GET"])(web_project)
+# Last, so that it takes none of the paths above.
+mcp.custom_route("/web/{area}", methods=["GET"])(web_area)
 
 
 # ---------------------------------------------------------------------------

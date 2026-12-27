@@ -1,0 +1,6 @@
+{% if c.error %}<p class="bad small">The audit history could not be read.</p>{% else %}
+<p class="figure" data-open-findings="{{ c.finding_count }}">{{ c.finding_count }}</p>
+<p class="small muted">open {{ "finding" if c.finding_count == 1 else "findings" }} from the last audits</p>
+<p class="small">{{ c.due_count }} {{ "audit" if c.due_count == 1 else "audits" }} due across {{ c.repos | length }} {{ "project" if c.repos | length == 1 else "projects" }}.</p>
+{% if c.unreadable %}<p class="small attention">Could not read {{ c.unreadable | join(", ") }}.</p>{% endif %}
+{% endif %}

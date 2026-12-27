@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} – Lachesis{% endblock %}
+{% block content %}
+<a class="back" href="/web/">← Dashboard</a>
+<div class="head">{% block heading %}<h1>{{ title }}</h1>{% endblock %}</div>
+{% if c.error %}
+<p class="bad">This could not be read. Reload the page to try again.</p>
+{% else %}
+{% block area %}{% endblock %}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,11 @@
+{% if c.error %}<p class="bad small">The next issue could not be read.</p>{% else %}
+{% set n = c.next %}
+{% if n.issue %}
+<p data-next-issue="{{ n.issue.number }}" data-next-repo="{{ n.issue.repo }}">
+  <a href="https://github.com/{{ n.issue.repo }}/issues/{{ n.issue.number }}" target="_blank" rel="noopener">{{ n.issue.title }}</a></p>
+<p class="small muted">{{ n.issue.repo.split("/")[-1] }}
+  {%- if n.also_eligible %}. {{ n.also_eligible | length }} other {{ "project has" if n.also_eligible | length == 1 else "projects have" }} work ready{% endif %}</p>
+{% else %}
+<p class="small">Nothing to pick up: {{ n.explanation }}</p>
+{% endif %}
+{% endif %}

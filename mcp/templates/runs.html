@@ -1,0 +1,35 @@
+{% extends "page.html" %}
+{% block area %}
+<section id="runs">
+  <div class="panel">
+    <h2>Last {{ c.days }} days</h2>
+    <p>{{ c.count }} {{ "run" if c.count == 1 else "runs" }}, {{ c.tokens | short }} tokens. {{ c.last_day.count }} in the last 24 hours, {{ c.last_day.tokens | short }} tokens.</p>
+    <ul class="small">
+      {% for model, used in c.models %}
+      <li class="split"><span>{{ model }}</span><span class="muted num">{{ used.runs }} {{ "run" if used.runs == 1 else "runs" }}, {{ used.tokens | short }} tokens</span></li>
+      {% endfor %}
+    </ul>
+  </div>
+  {% if c.listed %}
+  <div class="panel">
+    <h2>Newest first</h2>
+    <ul class="rows small">
+      {% for r in c.listed %}
+      <li data-run="{{ r.id }}" data-repo="{{ r.repo_name }}" data-issue="{{ r.issue }}" data-kind="{{ r.kind }}"
+          data-model="{{ r.model }}" data-tokens="{{ r.tokens }}">
+        <div class="split">
+          <span>{{ r.kind }}, <a href="https://github.com/{{ r.repo_name }}/issues/{{ r.issue }}" target="_blank" rel="noopener">{{ r.repo_name.split("/")[-1] }} #{{ r.issue }}</a></span>
+          <span class="muted">{{ r.created_at | ago }}</span></div>
+        <p class="muted">{{ r.model }}, {{ r.tokens | short }} tokens
+          {%- if r.account %}, account {{ r.account }}{% endif %}
+          {%- if r.rework %} <span class="attention">sent back for rework</span>{% endif %}
+          {%- if r.retries %} <span class="attention">retried</span>{% endif %}
+          {%- if r.audit_findings %} <span class="attention">audit finding</span>{% endif %}</p>
+      </li>
+      {% endfor %}
+    </ul>
+    {% if c.count > c.listed | length %}<p class="small muted">The newest {{ c.listed | length }} of {{ c.count }}.</p>{% endif %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

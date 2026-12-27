@@ -1,0 +1,23 @@
+{% if c.error %}<p class="bad small">What waits on you could not be read.</p>{% else %}
+{% set count = c.questions | length + c.issues | length %}
+<p class="figure{% if count %} attention{% endif %}" data-waiting="{{ count }}">{{ count }}</p>
+<p class="small muted">{% if count %}{{ "question" if count == 1 else "questions" }} only you can answer, oldest first{% else %}Nothing needs you{% endif %}</p>
+{% if c.unreadable %}<p class="small attention">There may be more: could not search {% if c.unreadable | length > 3 %}{{ c.unreadable | length }} projects{% else %}{{ c.unreadable | join(", ") }}{% endif %}.</p>{% endif %}
+{% if count %}
+<ul class="rows small">
+  {% for q in c.questions[:3] %}
+  <li class="split">
+    <a class="clamp" href="/web/questions#question-{{ q.id }}">{{ q.question }}</a>
+    <span class="muted">{{ q.repo_name.split("/")[-1] }}, {{ q.waited }}</span>
+  </li>
+  {% endfor %}
+  {% for i in c.issues[:[3 - c.questions | length, 0] | max] %}
+  <li class="split">
+    <a class="clamp" href="{{ i.url }}" target="_blank" rel="noopener">{{ i.title }}</a>
+    <span class="muted">{{ i.repo.split("/")[-1] }}, {{ i.waited }}</span>
+  </li>
+  {% endfor %}
+</ul>
+{% if count > 3 %}<p class="small muted more">and {{ count - 3 }} more</p>{% endif %}
+{% endif %}
+{% endif %}

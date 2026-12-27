@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
@@ -20,10 +21,12 @@ from web import (
     _COOKIE_NAME,
     _DISCUSS_URL_LIMIT,
     _discuss_url,
-    _extract_section,
     _get_web_user_status,
     _render,
+    _short,
+    _until,
 )
+from web_areas import _extract_section
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -242,30 +245,20 @@ def test_crlf_last_section():
 
 
 # ---------------------------------------------------------------------------
-# Dashboard audits section
+# Audits page
 # ---------------------------------------------------------------------------
 
 
-def _dashboard(audits: dict, open_questions: list[dict] | None = None) -> str:
-    response = _render(
-        "dashboard.html",
-        user_email=_TEST_EMAIL,
-        open_questions=open_questions or [],
-        waiting_on_author=[],
-        waiting_on_author_unreadable=[],
-        repos=[],
-        fuel={"error": "unused"},
-        backlog={"next": {"issue": None, "explanation": "unused"}, "backlogs": []},
-        milestones={"started": [], "counts": {}, "unreadable": []},
-        audits=audits,
-    )
+def _page(area: str, content: dict) -> str:
+    response = _render(f"{area}.html", user_email=_TEST_EMAIL, title=area, c=content)
     return bytes(response.body).decode()
 
 
 def test_dashboard_shows_each_audit_kind_and_capability() -> None:
     audit = {"kind": "security", "due": False, "open_findings": [40]}
     run = {"finished_at": "2026-10-13T09:30:00+00:00", "outcome": "findings"}
-    html = _dashboard(
+    html = _page(
+        "audits",
         {
             "repos": [
                 {
@@ -278,7 +271,7 @@ def test_dashboard_shows_each_audit_kind_and_capability() -> None:
                 }
             ],
             "unreadable": ["owner/gone"],
-        }
+        },
     )
 
     assert 'data-kind="security"' in html
@@ -291,9 +284,7 @@ def test_dashboard_shows_each_audit_kind_and_capability() -> None:
 
 
 def test_dashboard_says_when_the_audit_history_cannot_be_read() -> None:
-    html = _dashboard({"error": "could not read the audit history"})
-
-    assert "Audit history could not be read." in html
+    assert "This could not be read." in _page("audits", {"error": True})
 
 
 # ---------------------------------------------------------------------------
@@ -341,6 +332,49 @@ def test_discuss_url_never_cuts_the_question() -> None:
 
 def test_discuss_link_opens_in_a_new_tab() -> None:
     question = _question(kind="clarification", waited="2h")
-    html = _dashboard({"repos": [], "unreadable": []}, [{**question, "discuss_url": "u"}])
+    html = _page(
+        "questions",
+        {"questions": [{**question, "discuss_url": "u"}], "issues": [], "unreadable": []},
+    )
 
-    assert '<a data-discuss="7" href="u" target="_blank" rel="noopener"' in html
+    assert 'data-discuss="7" href="u" target="_blank" rel="noopener"' in html
+
+
+# ---------------------------------------------------------------------------
+# Dashboard cards
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("number", "shown"),
+    [(0, "0"), (999, "999"), (1_500, "1.5K"), (42_000_000, "42M"), (2_340_000_000, "2.3B")],
+)
+def test_short_numbers(number: int, shown: str) -> None:
+    assert _short(number) == shown
+
+
+def test_until_counts_days_then_hours() -> None:
+    now = datetime.now(UTC)
+    assert _until(now + timedelta(days=5, minutes=1)) == "5d"
+    assert _until((now + timedelta(hours=3, minutes=1)).isoformat()) == "3h"
+
+
+@pytest.mark.parametrize(
+    ("path", "status"),
+    [
+        ("/web/cards/projects", 401),
+        ("/web/cards/unknown", 404),
+        ("/web/unknown", 404),
+        ("/web/fuel", 302),
+        ("/web/projects/owner/repo", 302),
+    ],
+)
+async def test_signed_out_requests_get_no_data(app: object, path: str, status: int) -> None:
+    async with httpx.AsyncClient(
+        transport=ASGITransport(app=app),  # type: ignore[arg-type]
+        base_url="http://test",
+        follow_redirects=False,
+    ) as client:
+        resp = await client.get(path)
+
+    assert resp.status_code == status

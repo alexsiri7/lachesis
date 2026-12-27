@@ -1,0 +1,19 @@
+{% extends "page.html" %}
+{% from "question.html" import question %}
+{% block heading %}<h1>{{ title }}{% if not c.error %} ({{ c.questions | length + c.issues | length }}){% endif %}</h1>{% endblock %}
+{% block area %}
+<section id="questions">
+  {% if c.unreadable %}<p class="small attention">There may be more: could not search {{ c.unreadable | join(", ") }}.</p>{% endif %}
+  {% if not c.questions and not c.issues and not c.unreadable %}<p>Nothing needs you.</p>{% endif %}
+  <ul>
+    {% for q in c.questions %}{{ question(q) }}{% endfor %}
+    {% for issue in c.issues %}
+    <li class="panel">
+      <p class="small muted">{{ issue.repo }}#{{ issue.number }}, waiting {{ issue.waited }}</p>
+      <p><a href="{{ issue.url }}" target="_blank" rel="noopener">{{ issue.title }}</a></p>
+      {% if issue.question %}<pre class="small">{{ issue.question }}</pre>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}
