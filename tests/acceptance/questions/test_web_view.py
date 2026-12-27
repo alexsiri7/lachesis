@@ -2,7 +2,7 @@
 
 The contract these tests set for the implementation issues of spec change #382:
 
-- The web view lists the open questions in ``<section id="questions">``. Each question's
+- The web view's questions page lists the open questions in ``<section id="questions">``. Each question's
   element carries ``data-question`` (its id) and ``data-waited`` (how long it has waited),
   and the section shows its question, context and every option.
 - Each issue a question blocks is an ``<a data-blocks="N">`` linking to the issue on GitHub.
@@ -78,7 +78,7 @@ async def _open_question(lachesis: Lachesis) -> int:
 async def test_question_on_the_page(lachesis: Lachesis) -> None:
     question_id = await _open_question(lachesis)
 
-    section = section_of(await lachesis.web_page(), "questions")
+    section = section_of(await lachesis.web_page("/web/questions"), "questions")
 
     elements = elements_in(section)
     [shown] = [
@@ -100,7 +100,7 @@ async def test_question_on_the_page(lachesis: Lachesis) -> None:
 async def test_discuss_in_claude(lachesis: Lachesis) -> None:
     question_id = await _open_question(lachesis)
 
-    section = section_of(await lachesis.web_page(), "questions")
+    section = section_of(await lachesis.web_page("/web/questions"), "questions")
 
     [discuss] = [
         e

@@ -1,0 +1,6 @@
+{# An account's use of its own share, with today's pace marked. #}
+{% macro account_thread(a) %}
+{% set share = a.share_percent or 100 %}
+<div class="thread"><i style="width: {{ [a.used_percent / share * 100, 100] | min | round(1) }}%"></i>
+  {%- if a.pace %}<b style="left: {{ [a.pace.limit_percent / share * 100, 99.5] | min | round(1) }}%"></b>{% endif %}</div>
+{% endmacro %}

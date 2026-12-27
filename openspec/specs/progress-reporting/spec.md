@@ -135,12 +135,53 @@ When GitHub cannot be read for part of the request, the system SHALL name the af
 
 ### Requirement: A web view shows the same picture
 
-The system SHALL offer a web page showing the same cross-repository summary as the dashboard call, grouped by repository and status, with each unit's title, status and number of issues. A visitor who is not signed in SHALL be prompted to connect before any data is shown.
+The system SHALL offer web pages showing the same cross-repository picture as the dashboard call: a page for each registered repository, with each unit's title, status and number of issues, grouped by status. A visitor who is not signed in SHALL be prompted to connect before any data is shown.
 
 #### Scenario: Signed-out visit
 - GIVEN a visitor who is not signed in
 - WHEN they open the web view
 - THEN they are asked to connect and no data is shown
+
+### Requirement: The web view opens on a dashboard
+
+The web view SHALL open on a dashboard with one card for each area: what waits on the author, what is next, factory runs, fuel and the sprint, milestones, audits, and projects. Each card SHALL show the area's current state in brief and SHALL lead to a page showing that area in full, and every page SHALL lead back to the dashboard. The dashboard SHALL be usable on a phone.
+
+#### Scenario: Going into an area
+- GIVEN the signed-in author opens the web view
+- WHEN they follow the card of any area
+- THEN they see that area's page
+- AND the page leads back to the dashboard
+
+### Requirement: The dashboard does not wait for GitHub
+
+The dashboard SHALL open with what the system holds itself, the open questions, fuel, factory runs and the names of the projects, without waiting for GitHub. A card that needs GitHub SHALL fill in once it has been read, independently of the others, and a card that cannot be read SHALL say so.
+
+#### Scenario: GitHub is down
+- GIVEN an open question, reported fuel and a registered repository
+- AND GitHub answers every request with an error
+- WHEN the signed-in author opens the web view
+- THEN the dashboard shows the question, the fuel and the project
+- AND the areas read from GitHub say what could not be read
+
+### Requirement: The web view has a page for each project
+
+The dashboard SHALL list every registered repository with how many of its issues are open, in progress and waiting on the author, each leading to a page for that repository with its open questions, its backlog in computed order, its spec changes and spec gaps, and its requirement files. A repository that is not registered SHALL have no page.
+
+#### Scenario: One project
+- GIVEN two registered repositories, each with an open issue
+- WHEN the signed-in author opens the first one's page from the dashboard
+- THEN its issue is shown
+- AND the other repository's issue is not
+
+### Requirement: The web view shows factory runs
+
+The web view SHALL show the runs reported in the last seven days, newest first, each with its repository, issue, kind of work, model and tokens, when it was reported and whether it was reworked or retried; and how many ran in the last 24 hours. The page may list only the newest hundred, and SHALL then say how many there were.
+
+#### Scenario: Latest runs
+- GIVEN a run reported on issue 12 and then one on issue 15
+- WHEN the signed-in author opens the factory runs
+- THEN the run on issue 15 is listed before the run on issue 12, each with its model and tokens
+- AND the dashboard counts two runs in the last 24 hours
 
 ### Requirement: The web view shows fuel and the sprint
 

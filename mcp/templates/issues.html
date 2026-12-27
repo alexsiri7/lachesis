@@ -1,0 +1,12 @@
+{% macro issue_list(repo, issues) %}
+<ol class="small">
+  {% for i in issues %}
+  <li class="split" data-repo="{{ repo }}" data-issue="{{ i.number }}" data-tier="{{ i.tier }}"
+      data-in-progress="{{ i.in_progress | lower }}" data-waiting-on-author="{{ i.waiting_on_author | lower }}">
+    <span><a href="https://github.com/{{ repo }}/issues/{{ i.number }}" target="_blank" rel="noopener">#{{ i.number }}</a> {{ i.title }}</span>
+    <span class="muted">
+      {%- if i.in_progress %}in progress{% elif i.waiting_on_author %}<span class="attention">waiting on you</span>{% elif i.blocked %}blocked{% else %}{{ i.tier | replace("_", " ") }}{% endif %}</span>
+  </li>
+  {% endfor %}
+</ol>
+{% endmacro %}

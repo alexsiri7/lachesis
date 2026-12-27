@@ -1,0 +1,24 @@
+{% extends "page.html" %}
+{% block area %}
+<section id="milestones">
+  {% for m in c.started %}
+  <div class="panel" data-milestone="{{ m.title }}" data-goal="{{ m.goal }}" data-state="{{ m.state }}"
+       data-issues-done="{{ m.issues_done }}" data-issues-total="{{ m.issues_total }}">
+    <div class="split"><h2>{{ m.title }}</h2><span class="small muted">{{ m.repo.split("/")[-1] }}, {{ m.state }}</span></div>
+    <p>{{ m.goal }}</p>
+    {% if m.error %}<p class="bad">{{ m.error }}</p>{% endif %}
+    {% if m.issues_total %}<div class="thread"><i style="width: {{ (m.issues_done / m.issues_total * 100) | round(1) }}%"></i></div>{% endif %}
+    <ul class="small">
+      {% for w in m.work or [] %}
+      <li class="split" data-spec-change="{{ w.spec_change }}">
+        <span>{% if w.url %}<a href="{{ w.url }}" target="_blank" rel="noopener">#{{ w.spec_change }}</a>{% else %}#{{ w.spec_change }}{% endif %} {{ w.title or "" }}</span>
+        <span class="muted">{{ w.status }}, {{ w.issues_done }}/{{ w.issues }} issues</span></li>
+      {% endfor %}
+    </ul>
+    {% if m.gaps %}<p class="small {{ 'attention' if m.gap_count else 'muted' }}">{{ m.gap_count }} gap{{ "" if m.gap_count == 1 else "s" }}</p>{% endif %}
+  </div>
+  {% else %}<p>No active or verifying milestones.</p>{% endfor %}
+  {% if c.counts %}<p class="small muted">Also {% for state, n in c.counts | dictsort %}{{ n }} {{ state }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>{% endif %}
+  {% if c.unreadable %}<p class="small bad">Could not read the milestones of {{ c.unreadable | join(", ") }}.</p>{% endif %}
+</section>
+{% endblock %}

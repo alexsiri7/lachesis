@@ -1,0 +1,45 @@
+{% extends "page.html" %}
+{% from "thread.html" import account_thread %}
+{% block area %}
+<section id="fuel">
+  {% if not c.fuel.reported and not (c.fuel.accounts | selectattr("reported") | list) %}
+  <p>No fuel has been reported.</p>
+  {% else %}
+  {% for a in c.fuel.accounts %}
+  <div class="panel" data-account="{{ a.name }}" data-used="{{ a.used_percent }}" data-reserve="{{ a.reserve_percent }}"
+       data-usable="{{ a.usable_percent }}" data-paused="{{ a.paused | lower }}" data-within-pace="{{ a.within_pace | lower }}">
+    <div class="split"><h2>{{ a.name }}</h2><span class="small muted">{{ a.share_percent | round | int }}% share{% if a.primary %}, primary{% endif %}</span></div>
+    {% if a.reported %}
+    {{ account_thread(a) }}
+    <p>{{ "%g" % a.used_percent }}% used, {{ "%g" % a.usable_percent }}% usable, {{ "%g" % a.reserve_percent }}% in reserve.</p>
+    {% if a.paused %}<p class="attention">Paused: its five-hour window is {{ a.five_hour_used_percent }}% used.</p>{% endif %}
+    <p class="small muted">{% if a.pace %}{{ "Within" if a.within_pace else "Ahead of" }} its pace, which allows {{ a.pace.limit_percent }}% by the end of today. {% endif %}
+      {%- if a.resets_at %}Resets {{ a.resets_at.strftime("%a %d %b %H:%M UTC") }}.{% endif %}</p>
+    {% else %}<p class="muted">Not reported.</p>{% endif %}
+  </div>
+  {% endfor %}
+  <div class="panel">
+    <h2>Sprint</h2>
+    {% if c.sprint %}{% set sp = c.sprint %}
+    <p data-sprint-budget="{{ sp.budget_tokens }}" data-sprint-spent="{{ sp.spent_tokens }}"
+       data-sprint-left="{{ sp.left_tokens }}" data-sprint-end="{{ sp.end.isoformat() }}">
+      {{ "{:,}".format(sp.spent_tokens) }} of {{ "{:,}".format(sp.budget_tokens) }} tokens spent, {{ "{:,}".format(sp.left_tokens) }} left.
+      Ends {{ sp.end.strftime("%a %d %b %H:%M UTC") }}.</p>
+    {% else %}<p class="muted">No sprint yet: the primary account has not reported fuel.</p>{% endif %}
+    {% if c.velocity %}<p class="small" data-velocity="{{ c.velocity | join(',') }}">Points delivered, sprint by sprint, oldest first: {{ c.velocity | join(", ") }}.</p>{% endif %}
+  </div>
+  <div class="panel">
+    <h2>Outside the Claude allowance</h2>
+    {% set o = c.fuel.overflow %}
+    {% if o.reported %}
+    <p data-overflow-spent="{{ o.spent_usd }}" data-overflow-cap="{{ o.cap_usd }}">Requesty overflow: ${{ "%.2f" | format(o.spent_usd) }} of ${{ "%.2f" | format(o.cap_usd) }} this sprint
+      {%- if o.at_cap %} <span class="attention">(at its cap)</span>{% endif %}.</p>
+    {% else %}<p class="muted">Requesty overflow has not been reported, so nothing is routed to it.</p>{% endif %}
+    {% for g in (c.fuel.antigravity or {}).groups or [] %}
+    <p>Antigravity, {{ g.group }}: {% for l in g.limits %}{{ l.remaining_percent }}% left ({{ l.window }}){% if not loop.last %}, {% endif %}{% endfor %}
+      {%- if g.paused %} <span class="attention">paused</span>{% endif %}.</p>
+    {% endfor %}
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

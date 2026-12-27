@@ -1,0 +1,15 @@
+{% if c.error %}<p class="bad small">Milestones could not be read.</p>{% else %}
+{% if c.started %}
+<ul class="small stack">
+  {% for m in c.started %}
+  <li>
+    <div class="split"><span>{{ m.title }} <span class="muted">{{ m.repo.split("/")[-1] }}</span></span>
+      <span class="num">{% if m.error %}<span class="bad">{{ m.error }}</span>{% else %}{{ m.issues_done }}/{{ m.issues_total }} issues{% endif %}</span></div>
+    {% if m.issues_total %}<div class="thread"><i style="width: {{ (m.issues_done / m.issues_total * 100) | round(1) }}%"></i></div>{% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}<p class="small">No milestone is under way.</p>{% endif %}
+{% if c.counts %}<p class="small muted">{% for state, n in c.counts | dictsort %}{{ n }} {{ state }}{% if not loop.last %}, {% endif %}{% endfor %}</p>{% endif %}
+{% if c.unreadable %}<p class="small attention">Could not read {{ c.unreadable | join(", ") }}.</p>{% endif %}
+{% endif %}

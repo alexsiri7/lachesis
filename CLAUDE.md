@@ -33,7 +33,8 @@ mcp/               FastMCP app (mirrors kindred/mcp/)
   settings.py      Pydantic-settings config
   github.py        GitHub API client (PAT-authenticated)
   db.py            SQLAlchemy persistence layer (user identity, repo registry)
-  web.py           Web dashboard route handlers and Jinja2 setup
+  web.py           Web view routes, sign-in and Jinja2 setup: the dashboard (/web/), a card per area in AREAS (/web/cards/<area>, fetched by the dashboard once open), a page per area (/web/<area>) and per project (/web/projects/<owner>/<name>)
+  web_areas.py     What each area of the web view shows, read through the tools' own functions
   notify.py        Best-effort ntfy delivery (never raises into a caller)
   proved.py        Asks bin/rules, the proved program: is a requirement done, up to which size is a model trusted. To change either rule, follow proved/README.md; the source is there, and CI cannot rebuild it
   bin/rules        Built from proved/, with its checksum beside it
@@ -60,7 +61,7 @@ mcp/               FastMCP app (mirrors kindred/mcp/)
     specs.py         Spec tools: read (list_capabilities, get_capability), change (propose_spec_change, author_request labelling the author's requests author-request, update_spec_change, with format checking), and the uses_specs detection helper
     requirements.py  All 12 MCP tool implementations (includes read-only get_initial_instructions, get_morning_briefing, get_github_issue, get_comments, get_dependencies; write tools add_dependency, post_comment, answer_author, update_github_issue)
   templates/
-    dashboard.html   Read-only requirements dashboard (Jinja2)
+    home.html        The dashboard; cards/ holds the inside of each card, <area>.html each page
   Dockerfile
   pyproject.toml
   requirements.txt

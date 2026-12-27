@@ -2,53 +2,27 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
-import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
-import frontmatter
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 import db
-import github
+import web_areas
 from auth import current_db_user_id, decode_jwt_ignoring_expiry, resolve_user_id_from_jwt
 from oauth import create_jwt, exchange_google_code, google_authorize_url
 from settings import settings
-from status import canonical_status
-from tools import fuel as fuel_tools
-from tools import milestones as milestone_tools
-from tools import questions as question_tools
-from tools import requirements as requirement_tools
-from tools.audits import audit_history
-from tools.fuel import accounts_status
 from tools.repos import normalize_repo
-from tools.requirements import waiting_on_author
-from tools.specs import read_spec_progress, spec_change_status, uses_specs
-from tools.sprints import sprint_budget, velocity
 
 logger = logging.getLogger(__name__)
-
-
-def _extract_section(body: str, heading: str) -> str:
-    """Return the text content of a '## {heading}' section from a markdown body."""
-    normalized = (body or "").replace("\r\n", "\n")
-    pattern = rf"(?:^|\n)## {re.escape(heading)}\s*\n(.*?)(?=\n## |\Z)"
-    m = re.search(pattern, normalized, re.DOTALL)
-    if m:
-        return m.group(1).strip()
-    if normalized:
-        logger.debug(
-            "_extract_section: section '%s' not found in body (len=%d)", heading, len(normalized)
-        )
-    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -61,6 +35,34 @@ _jinja_env = Environment(
     autoescape=select_autoescape(["html"]),
 )
 
+
+def _ago(when: datetime) -> str:
+    """How long ago *when* was, in its largest whole unit."""
+    minutes = max(0, int((datetime.now(UTC) - when).total_seconds() // 60))
+    if minutes < 60:
+        return f"{minutes}m ago"
+    return f"{minutes // 60}h ago" if minutes < 24 * 60 else f"{minutes // (24 * 60)}d ago"
+
+
+def _until(when: datetime | str) -> str:
+    """How long until *when*, in days, or in hours on the last day."""
+    if isinstance(when, str):
+        when = datetime.fromisoformat(when)
+    hours = max(0, int((when - datetime.now(UTC)).total_seconds() // 3600))
+    return f"{hours // 24}d" if hours >= 24 else f"{hours}h"
+
+
+def _short(number: int) -> str:
+    """*number* in thousands, millions or billions, with one decimal below ten."""
+    for size, unit in ((10**9, "B"), (10**6, "M"), (10**3, "K")):
+        if number >= size:
+            value = number / size
+            return f"{value:.1f}{unit}" if value < 10 else f"{value:.0f}{unit}"
+    return str(number)
+
+
+_jinja_env.filters.update(ago=_ago, until=_until, short=_short)
+
 _COOKIE_NAME = "lachesis_web_session"
 _COOKIE_MAX_AGE = 60 * 60 * 24 * 7  # 7 days, matches JWT expiry
 _OAUTH_STATE_COOKIE = "lachesis_oauth_state"
@@ -69,81 +71,6 @@ _OAUTH_STATE_COOKIE = "lachesis_oauth_state"
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-_STARTED_MILESTONES = ("active", "verifying")
-
-
-async def _factory_sections(lachesis_uid: str, repos: list[str]) -> dict[str, Any]:
-    """Return fuel, the sprint and the velocity, each repository's backlog and what is
-    next, the started milestones and the audit history, read through the same tool
-    functions the MCP tools are, so the page and the tools agree. A section that cannot be
-    read carries its error instead."""
-    token = current_db_user_id.set(lachesis_uid)
-    try:
-        sections: dict[str, Any] = {}
-        now = datetime.now(UTC)
-        try:
-            fuel = await fuel_tools.read_fuel()
-            budget = sprint_budget(
-                db.get_fuel(lachesis_uid),
-                now,
-                settings.claude_weekly_allowance_tokens,
-                settings.claude_usd_per_million_tokens,
-                accounts_status(lachesis_uid, now),
-            )
-            sections["fuel"] = {
-                "fuel": fuel,
-                "sprint": budget,
-                "velocity": velocity(lachesis_uid),
-            }
-        except Exception as exc:
-            logger.warning("web: could not read fuel: %r", exc)
-            sections["fuel"] = {"error": "could not read fuel"}
-
-        backlogs: list[dict[str, Any]] = []
-        for repo in repos:
-            try:
-                backlogs.append({"repo": repo, "issues": await requirement_tools.get_backlog(repo)})
-            except Exception as exc:
-                cause = github.failure_from_exception(exc).replace("_", " ")
-                backlogs.append({"repo": repo, "issues": [], "error": cause})
-        try:
-            next_up: dict[str, Any] = await requirement_tools.next_issue()
-        except Exception as exc:
-            logger.warning("web: could not read the next issue: %r", exc)
-            next_up = {"issue": None, "explanation": "could not read the next issue"}
-        sections["backlog"] = {"backlogs": backlogs, "next": next_up}
-
-        started: list[dict[str, Any]] = []
-        counts: dict[str, int] = {}
-        unreadable: list[str] = []
-        for repo in repos:
-            try:
-                listed = await milestone_tools.list_milestones(repo)
-            except Exception as exc:
-                logger.warning("web: could not list the milestones of %s: %r", repo, exc)
-                unreadable.append(repo)
-                continue
-            for milestone in listed:
-                if milestone["state"] not in _STARTED_MILESTONES:
-                    counts[milestone["state"]] = counts.get(milestone["state"], 0) + 1
-                    continue
-                try:
-                    started.append(await milestone_tools.review_milestone(repo, milestone["id"]))
-                except Exception as exc:
-                    logger.warning("web: could not review milestone %s: %r", milestone["id"], exc)
-                    started.append({**milestone, "error": "could not be reviewed"})
-        sections["milestones"] = {"started": started, "counts": counts, "unreadable": unreadable}
-
-        try:
-            sections["audits"] = await audit_history(lachesis_uid)
-        except Exception as exc:
-            logger.warning("web: could not read the audit history: %r", exc)
-            sections["audits"] = {"error": "could not read the audit history"}
-        return sections
-    finally:
-        current_db_user_id.reset(token)
 
 
 def _render(template_name: str, **ctx: Any) -> HTMLResponse:
@@ -235,139 +162,193 @@ def _cut_to_fit(text: str, build: Callable[[str], str]) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def web_index(request: Request) -> Response:
-    """GET /web/ -- redirect to login if no valid session, else show dashboard."""
+@dataclass(frozen=True)
+class _Author:
+    """The signed-in author and their registered repositories."""
+
+    email: str
+    user_id: str
+    repos: list[str]
+
+
+def _author(request: Request) -> _Author | Response:
+    """The signed-in author, or where to send a visitor who is not signed in."""
     status, user = _get_web_user_status(request)
     if status == "expired":
         resp = RedirectResponse(url="/web/login?reason=expired", status_code=302)
         resp.delete_cookie(_COOKIE_NAME)
         return resp
-    if status != "ok":
+    if user is None:
         return RedirectResponse(url="/web/login", status_code=302)
-
-    assert user is not None  # guaranteed when status == "ok"
-    lachesis_uid = user.get("lachesis_uid")
-    if not lachesis_uid:
-        logger.warning("web_index: JWT has no lachesis_uid for sub=%s", user.get("sub"))
+    if not user["lachesis_uid"]:
+        logger.warning("web: JWT has no lachesis_uid for sub=%s", user["sub"])
         resp = RedirectResponse(url="/web/login", status_code=302)
         resp.delete_cookie(_COOKIE_NAME)
         return resp
+    repos = [normalize_repo(row["repo_name"]) for row in db.list_repos(user["lachesis_uid"])]
+    return _Author(user["email"], user["lachesis_uid"], repos)
 
-    # Fetch repos
-    repos_raw = db.list_repos(lachesis_uid)
 
-    # Build dashboard data per repo
-    repos_data: list[dict[str, Any]] = []
-    for repo_row in repos_raw:
-        repo_name = repo_row["repo_name"]
-        requirements: list[dict[str, Any]] = []
-        try:
-            files = await github.list_files(repo_name, "requirements")
-            # Collect all issue numbers to fetch concurrently
-            parsed: list[dict[str, Any]] = []
-            for f in files:
-                if not f["name"].endswith(".md"):
-                    continue
-                try:
-                    content, _ = await github.get_file(repo_name, f["path"])
-                    post = frontmatter.loads(content)
-                except Exception as exc:
-                    logger.warning(
-                        "web_index: failed to parse file repo=%s path=%s: %s",
-                        repo_name,
-                        f["path"],
-                        exc,
-                    )
-                    continue
-                parsed.append(
-                    {
-                        "id": post.get("id", ""),
-                        "title": post.get("title", ""),
-                        "status": canonical_status(post.get("status", "")),
-                        "github_issue": post.get("github_issue"),
-                        "why": _extract_section(post.content, "Why"),
-                        "what": _extract_section(post.content, "What"),
-                    }
-                )
-
-            # Batch-fetch issue states concurrently
-            issue_numbers = [r["github_issue"] for r in parsed if r["github_issue"]]
-            issue_tasks = [github.get_issue(repo_name, n) for n in issue_numbers]
-            issue_results = await asyncio.gather(*issue_tasks, return_exceptions=True)
-            issue_map: dict[int, dict[str, Any]] = {}
-            for num, result in zip(issue_numbers, issue_results, strict=False):
-                if isinstance(result, dict):
-                    issue_map[num] = result
-                else:
-                    logger.warning(
-                        "web_index: get_issue failed repo=%s issue=%s: %s", repo_name, num, result
-                    )
-
-            for req in parsed:
-                inum = req["github_issue"]
-                requirements.append(
-                    {
-                        **req,
-                        "issue": issue_map.get(inum) if inum else None,
-                    }
-                )
-        except Exception as exc:
-            logger.warning("web_index: failed to load repo=%s: %s", repo_name, exc)
-
-        spec_changes: list[dict[str, Any]] = []
-        spec_gaps: dict[str, int] = {}
-        try:
-            if await uses_specs(repo_name):
-                progress = await read_spec_progress(repo_name)
-                spec_gaps = progress.spec_gaps
-                spec_changes = [
-                    {
-                        "number": change["spec_change"],
-                        "title": change["title"],
-                        "url": change["url"],
-                        "status": "dropped" if change["dropped"] else spec_change_status(change),
-                        "issue_count": len(change["derived"]["linked_issues"]),
-                    }
-                    for change in (candidate.entry for candidate in progress.landing_candidates)
-                ]
-        except Exception as exc:
-            logger.warning("web_index: failed to load spec changes repo=%s: %s", repo_name, exc)
-
-        repos_data.append(
-            {
-                "name": repo_name,
-                "requirements": requirements,
-                "spec_changes": spec_changes,
-                "spec_gaps": spec_gaps,
-            }
-        )
-
+def _with_waits(waiting: dict[str, Any]) -> dict[str, Any]:
+    """What waits on the author, each saying how long and each question how to discuss it."""
     now = datetime.now(UTC)
-    await question_tools.settle_open_questions(lachesis_uid)
-    waiting = await waiting_on_author([row["repo_name"] for row in repos_raw])
-    open_questions = db.list_open_questions(lachesis_uid)
-    asked = {(q["repo_name"], number) for q in open_questions for number in q["blocks"]}
+    questions = [
+        {**q, "waited": _waited(q["created_at"].isoformat(), now), "discuss_url": _discuss_url(q)}
+        for q in waiting["questions"]
+    ]
+    issues = [{**i, "waited": _waited(i["waiting_since"], now)} for i in waiting["issues"]]
+    return {**waiting, "questions": questions, "issues": issues}
+
+
+async def _questions(author: _Author) -> dict[str, Any]:
+    return _with_waits(await web_areas.read_questions(author.user_id, author.repos))
+
+
+async def _known_questions(author: _Author) -> dict[str, Any]:
+    return {**_with_waits(web_areas.read_open_questions(author.user_id)), "partial": True}
+
+
+async def _fuel(author: _Author) -> dict[str, Any]:
+    return await web_areas.read_fuel_area(author.user_id)
+
+
+async def _runs(author: _Author) -> dict[str, Any]:
+    return web_areas.read_runs(author.user_id)
+
+
+async def _next(author: _Author) -> dict[str, Any]:
+    return {"next": await web_areas.read_next()}
+
+
+async def _backlog(author: _Author) -> dict[str, Any]:
+    return await web_areas.read_backlog_area(author.repos)
+
+
+async def _milestones(author: _Author) -> dict[str, Any]:
+    return await web_areas.read_milestones(author.repos)
+
+
+async def _audits(author: _Author) -> dict[str, Any]:
+    return await web_areas.read_audits(author.user_id)
+
+
+async def _projects(author: _Author) -> dict[str, Any]:
+    return {"projects": await web_areas.read_projects(author.repos)}
+
+
+async def _known_projects(author: _Author) -> dict[str, Any]:
+    return {"projects": web_areas.list_projects(author.repos)}
+
+
+_Read = Callable[[_Author], Awaitable[dict[str, Any]]]
+
+
+@dataclass(frozen=True)
+class _Area:
+    """One area of the web view: a card on the dashboard leading to a page of its own.
+
+    ``known`` reads what Lachesis holds itself, which the dashboard opens with. ``card``
+    reads GitHub too, and fills the card in afterwards; without it the card is complete.
+    """
+
+    title: str
+    page: _Read
+    known: _Read | None = None
+    card: _Read | None = None
+
+
+# In the order the dashboard shows them.
+AREAS = {
+    "questions": _Area("Waiting on you", _questions, known=_known_questions, card=_questions),
+    "backlog": _Area("Next up", _backlog, card=_next),
+    "runs": _Area("Factory runs", _runs, known=_runs),
+    "fuel": _Area("Fuel and sprint", _fuel, known=_fuel),
+    "milestones": _Area("Milestones", _milestones, card=_milestones),
+    "audits": _Area("Audits", _audits, card=_audits),
+    "projects": _Area("Projects", _projects, known=_known_projects, card=_projects),
+}
+
+
+async def _read(area: str, read: _Read, author: _Author) -> dict[str, Any]:
+    """What *read* returns for *area*, or its error: one area never costs another."""
+    token = current_db_user_id.set(author.user_id)
+    try:
+        return await read(author)
+    except Exception as exc:
+        logger.warning("web: could not read %s: %r", area, exc, exc_info=True)
+        return {"error": True}
+    finally:
+        current_db_user_id.reset(token)
+
+
+async def web_index(request: Request) -> Response:
+    """GET /web/ -- the dashboard: a card per area, opened without waiting for GitHub."""
+    author = _author(request)
+    if isinstance(author, Response):
+        return author
+    cards = [
+        {
+            "area": key,
+            "title": area.title,
+            "content": await _read(key, area.known, author) if area.known else None,
+            "fills_in": area.card is not None,
+        }
+        for key, area in AREAS.items()
+    ]
+    return _render("home.html", user_email=author.email, cards=cards)
+
+
+async def web_card(request: Request) -> Response:
+    """GET /web/cards/{area} -- the inside of a dashboard card, once GitHub has been read."""
+    key = request.path_params["area"]
+    area = AREAS.get(key)
+    if area is None or area.card is None:
+        return HTMLResponse("No such card.", status_code=404)
+    author = _author(request)
+    if isinstance(author, Response):
+        # The dashboard's script asks for this, and goes to the sign-in page itself.
+        return HTMLResponse("Not signed in.", status_code=401)
+    return _render(f"cards/{key}.html", c=await _read(key, area.card, author))
+
+
+async def web_area(request: Request) -> Response:
+    """GET /web/{area} -- one area in full."""
+    key = request.path_params["area"]
+    area = AREAS.get(key)
+    if area is None:
+        return HTMLResponse("No such page.", status_code=404)
+    author = _author(request)
+    if isinstance(author, Response):
+        return author
     return _render(
-        "dashboard.html",
-        user_email=user.get("email"),
-        open_questions=[
-            {
-                **q,
-                "waited": _waited(q["created_at"].isoformat(), now),
-                "discuss_url": _discuss_url(q),
-            }
-            for q in open_questions
-        ],
-        waiting_on_author=[
-            {**issue, "waited": _waited(issue["waiting_since"], now)}
-            for issue in waiting.issues
-            if (issue["repo"], issue["number"]) not in asked
-        ],
-        waiting_on_author_unreadable=waiting.unreadable,
-        repos=repos_data,
-        **await _factory_sections(
-            lachesis_uid, [normalize_repo(row["repo_name"]) for row in repos_raw]
-        ),
+        f"{key}.html",
+        user_email=author.email,
+        title=area.title,
+        c=await _read(key, area.page, author),
+    )
+
+
+async def web_project(request: Request) -> Response:
+    """GET /web/projects/{owner}/{name} -- one registered repository."""
+    author = _author(request)
+    if isinstance(author, Response):
+        return author
+    asked = f"{request.path_params['owner']}/{request.path_params['name']}".lower()
+    repo = next((repo for repo in author.repos if repo.lower() == asked), None)
+    if repo is None:
+        return HTMLResponse("No such project.", status_code=404)
+
+    async def read(author: _Author) -> dict[str, Any]:
+        project = await web_areas.read_project(author.user_id, repo)
+        waiting = {"questions": project["questions"], "issues": [], "unreadable": []}
+        return {**project, "questions": _with_waits(waiting)["questions"]}
+
+    return _render(
+        "project.html",
+        user_email=author.email,
+        title=repo.split("/")[-1],
+        c=await _read(repo, read, author),
+        repo=repo,
     )
 
 

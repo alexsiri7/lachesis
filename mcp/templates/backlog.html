@@ -1,0 +1,24 @@
+{% extends "page.html" %}
+{% from "issues.html" import issue_list %}
+{% block area %}
+<section id="backlog">
+  {% set nx = c.next %}
+  <div class="panel">
+    {% if nx.issue %}
+    <p data-next-issue="{{ nx.issue.number }}" data-next-repo="{{ nx.issue.repo }}">
+      <a href="https://github.com/{{ nx.issue.repo }}/issues/{{ nx.issue.number }}" target="_blank" rel="noopener">{{ nx.issue.title }}</a></p>
+    <p class="small muted">{{ nx.issue.repo }}#{{ nx.issue.number }}. {{ nx.explanation }}</p>
+    {% else %}<p>Nothing to pick up: {{ nx.explanation }}</p>{% endif %}
+  </div>
+  <div class="panel">
+    <h2>Backlogs, in the order they are worked</h2>
+    {% for b in c.backlogs %}
+    <details{% if nx.issue and b.repo == nx.issue.repo %} open{% endif %}>
+      <summary>{{ b.repo.split("/")[-1] }} <span class="muted small">{{ b.issues | length }}</span>
+        {%- if b.error %} <span class="bad small">could not be read: {{ b.error }}</span>{% endif %}</summary>
+      {{ issue_list(b.repo, b.issues) }}
+    </details>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

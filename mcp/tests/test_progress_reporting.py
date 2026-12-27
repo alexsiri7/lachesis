@@ -1480,10 +1480,10 @@ async def test_the_web_view_lists_spec_changes_with_status_and_issue_count(
     monkeypatch.setattr("web.settings.secret_key", "test-secret")
     monkeypatch.setattr("web.settings.allowed_email", "user@example.com")
     monkeypatch.setattr("web.db.list_repos", MagicMock(return_value=[{"repo_name": "owner/specs"}]))
-    monkeypatch.setattr("web.github.list_files", AsyncMock(return_value=[]))
-    monkeypatch.setattr("web.uses_specs", AsyncMock(return_value=True))
-    monkeypatch.setattr("web.github.list_waiting_issues", AsyncMock(return_value=[]))
-    monkeypatch.setattr("web.db.list_open_questions", MagicMock(return_value=[]))
+    monkeypatch.setattr("web_areas.github.list_files", AsyncMock(return_value=[]))
+    monkeypatch.setattr("web_areas.uses_specs", AsyncMock(return_value=True))
+    monkeypatch.setattr("web_areas.github.list_waiting_issues", AsyncMock(return_value=[]))
+    monkeypatch.setattr("web_areas.db.list_open_questions", MagicMock(return_value=[]))
     built = derive_spec_change(
         "merged", None, [1, 2, 3], {n: _facts(n, state="CLOSED", merged=True) for n in (1, 2, 3)}
     )
@@ -1495,11 +1495,12 @@ async def test_the_web_view_lists_spec_changes_with_status_and_issue_count(
         "derived": built,
     }
     monkeypatch.setattr(
-        "web.read_spec_progress",
+        "web_areas.read_spec_progress",
         AsyncMock(
             return_value=SpecProgress({"backlog": 3}, [SpecChangeCandidate("", change)], {}, {})
         ),
     )
+    monkeypatch.setattr("tools.requirements.get_backlog", AsyncMock(return_value=[]))
     token = jose_jwt.encode(
         {"sub": "google-sub", "email": "user@example.com", "lachesis_uid": "uid", "exp": 2**31},
         "test-secret",
@@ -1511,7 +1512,7 @@ async def test_the_web_view_lists_spec_changes_with_status_and_issue_count(
         base_url="http://test",
     ) as client:
         client.cookies.set(_COOKIE_NAME, token)
-        resp = await client.get("/web/")
+        resp = await client.get("/web/projects/owner/specs")
 
     assert resp.status_code == 200
     assert "Progress reporting on spec changes" in resp.text
@@ -1521,7 +1522,7 @@ async def test_the_web_view_lists_spec_changes_with_status_and_issue_count(
     assert "3 open" in resp.text
 
 
-async def _web_dashboard(
+async def _web_questions(
     monkeypatch: pytest.MonkeyPatch,
     list_waiting_issues: AsyncMock,
     open_questions: list[dict[str, Any]] | None = None,
@@ -1538,10 +1539,12 @@ async def _web_dashboard(
         "web.db.list_repos",
         MagicMock(return_value=[{"repo_name": name} for name in repos or ["owner/repo"]]),
     )
-    monkeypatch.setattr("web.github.list_files", AsyncMock(return_value=[]))
-    monkeypatch.setattr("web.uses_specs", AsyncMock(return_value=False))
-    monkeypatch.setattr("web.github.list_waiting_issues", list_waiting_issues)
-    monkeypatch.setattr("web.db.list_open_questions", MagicMock(return_value=open_questions or []))
+    monkeypatch.setattr("web_areas.github.list_files", AsyncMock(return_value=[]))
+    monkeypatch.setattr("web_areas.uses_specs", AsyncMock(return_value=False))
+    monkeypatch.setattr("web_areas.github.list_waiting_issues", list_waiting_issues)
+    monkeypatch.setattr(
+        "web_areas.db.list_open_questions", MagicMock(return_value=open_questions or [])
+    )
     token = jose_jwt.encode(
         {"sub": "google-sub", "email": "user@example.com", "lachesis_uid": "uid", "exp": 2**31},
         "test-secret",
@@ -1553,7 +1556,7 @@ async def _web_dashboard(
         base_url="http://test",
     ) as client:
         client.cookies.set(_COOKIE_NAME, token)
-        resp = await client.get("/web/")
+        resp = await client.get("/web/questions")
 
     assert resp.status_code == 200
     return resp.text
@@ -1562,18 +1565,17 @@ async def _web_dashboard(
 async def test_the_web_view_settles_the_open_questions(monkeypatch: pytest.MonkeyPatch) -> None:
     settle = AsyncMock()
     monkeypatch.setattr("tools.questions.settle_open_questions", settle)
-    monkeypatch.setattr("tools.requirements.next_issue", AsyncMock(return_value={"issue": None}))
 
-    await _web_dashboard(monkeypatch, AsyncMock(return_value=[]))
+    await _web_questions(monkeypatch, AsyncMock(return_value=[]))
 
     settle.assert_awaited_once_with("uid")
 
 
-async def test_the_web_view_lists_the_questions_waiting_on_the_author_first(
+async def test_the_web_view_lists_the_issues_waiting_on_the_author(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     marked = (datetime.now(UTC) - timedelta(hours=6, minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    page = await _web_dashboard(
+    page = await _web_questions(
         monkeypatch,
         AsyncMock(
             return_value=[
@@ -1591,7 +1593,6 @@ async def test_the_web_view_lists_the_questions_waiting_on_the_author_first(
     assert "owner/repo#160" in page
     assert "Does a parked issue keep its position?" in page
     assert "waiting 6h" in page
-    assert page.index("Waiting on you") < page.index("No requirements found.")
 
 
 async def test_the_web_view_lists_open_questions_then_issues_no_question_blocks(
@@ -1621,7 +1622,7 @@ async def test_the_web_view_lists_open_questions_then_issues_no_question_blocks(
         "waits_on": [],
         "created_at": datetime.now(UTC) - timedelta(hours=30),
     }
-    page = await _web_dashboard(
+    page = await _web_questions(
         monkeypatch,
         AsyncMock(return_value=[waiting(160, "Park issues"), waiting(99, "Labelled by hand")]),
         open_questions=[question],
@@ -1665,7 +1666,7 @@ async def test_the_web_view_keeps_an_issue_whose_number_a_question_blocks_in_ano
         "waits_on": [],
         "created_at": datetime.now(UTC) - timedelta(hours=30),
     }
-    page = await _web_dashboard(
+    page = await _web_questions(
         monkeypatch,
         AsyncMock(side_effect=waiting_in),
         open_questions=[question],
@@ -1680,7 +1681,7 @@ async def test_the_web_view_keeps_an_issue_whose_number_a_question_blocks_in_ano
 async def test_the_web_view_says_when_a_repository_could_not_be_searched_for_questions(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    page = await _web_dashboard(monkeypatch, AsyncMock(side_effect=RuntimeError("rate limited")))
+    page = await _web_questions(monkeypatch, AsyncMock(side_effect=RuntimeError("rate limited")))
 
     assert "Waiting on you (0)" in page
     assert "There may be more: could not search owner/repo." in page

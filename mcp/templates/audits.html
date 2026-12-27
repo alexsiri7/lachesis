@@ -1,0 +1,39 @@
+{% extends "page.html" %}
+{% block area %}
+<section id="audits" class="panel">
+  {% for r in c.repos %}
+  {% set due = r.audits | selectattr("due") | list %}
+  <details data-audit-repo="{{ r.repo }}">
+    <summary>{{ r.repo.split("/")[-1] }} {% if due %}<span class="small attention">{{ due | length }} due</span>{% endif %}</summary>
+    <div class="scroll"><table>
+      <thead><tr><th>Kind</th><th>Last run</th><th>Outcome</th><th>Open findings</th><th></th></tr></thead>
+      <tbody>
+        {% for a in r.audits %}
+        <tr data-repo="{{ r.repo }}" data-kind="{{ a.kind }}"
+            data-last-run="{{ a.last_run.finished_at if a.last_run else '' }}"
+            data-open-findings="{{ a.open_findings | join(',') }}">
+          <td>{{ a.kind }}</td>
+          <td class="muted">{{ a.last_run.finished_at[:16] | replace("T", " ") ~ " UTC" if a.last_run else "never" }}</td>
+          <td>{{ a.last_run.outcome if a.last_run else "–" }}</td>
+          <td>
+            {%- for n in a.open_findings %}<a href="https://github.com/{{ r.repo }}/issues/{{ n }}" target="_blank" rel="noopener">#{{ n }}</a>{% if not loop.last %} {% endif %}{% else %}–{% endfor -%}
+          </td>
+          <td class="attention">{% if a.due %}due{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table></div>
+    {% if r.capabilities %}
+    <ul class="small">
+      {% for cap in r.capabilities %}
+      <li class="split" data-repo="{{ r.repo }}" data-capability="{{ cap.capability }}" data-last-audited="{{ cap.last_audited or '' }}">
+        <span>{{ cap.capability }}</span>
+        <span class="muted">{{ "last audited " ~ cap.last_audited[:10] if cap.last_audited else "never audited" }}</span></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </details>
+  {% endfor %}
+  {% if c.unreadable %}<p class="small bad">Could not read the audits of {{ c.unreadable | join(", ") }}.</p>{% endif %}
+</section>
+{% endblock %}

@@ -67,7 +67,7 @@ async def test_two_accounts_on_the_page(lachesis: Lachesis) -> None:
     )
     await _ok(lachesis, "report_overflow", {"spent_usd": 0, "cap_usd": 10})
 
-    fuel = elements_in(section_of(await lachesis.web_page(), "fuel"))
+    fuel = elements_in(section_of(await lachesis.web_page("/web/fuel"), "fuel"))
 
     accounts = {e["data-account"]: e for e in with_attribute(fuel, "data-account")}
     assert float(accounts["factory"]["data-used"]) == 100
@@ -86,7 +86,7 @@ async def test_two_accounts_on_the_page(lachesis: Lachesis) -> None:
 
 @scenario("progress-reporting", "No fuel reported")
 async def test_no_fuel_reported(lachesis: Lachesis) -> None:
-    fuel = section_of(await lachesis.web_page(), "fuel")
+    fuel = section_of(await lachesis.web_page("/web/fuel"), "fuel")
 
     assert "No fuel has been reported" in fuel
 
@@ -100,7 +100,7 @@ async def test_next_up(lachesis: Lachesis) -> None:
         lachesis.github.on("GET", f"/repos/{REPO}/issues/{item['number']}", json=item)
     await _ok(lachesis, "set_backlog_flags", {"repo": REPO, "issue_number": 7, "interrupt": True})
 
-    backlog = elements_in(section_of(await lachesis.web_page(), "backlog"))
+    backlog = elements_in(section_of(await lachesis.web_page("/web/backlog"), "backlog"))
 
     listed = [e for e in with_attribute(backlog, "data-issue") if e.get("data-repo") == REPO]
     order = [int(e["data-issue"]) for e in listed]
@@ -151,7 +151,7 @@ async def test_active_milestone(lachesis: Lachesis) -> None:
     )
     await _ok(lachesis, "start_milestone", {"repo": REPO, "milestone": created["id"]})
 
-    milestones = elements_in(section_of(await lachesis.web_page(), "milestones"))
+    milestones = elements_in(section_of(await lachesis.web_page("/web/milestones"), "milestones"))
 
     [milestone] = with_attribute(milestones, "data-milestone")
     assert milestone["data-milestone"] == "Widgets"

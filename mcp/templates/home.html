@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Dashboard – Lachesis{% endblock %}
+{% block content %}
+<h1 class="head">Dashboard</h1>
+<div class="cards">
+  {% for card in cards %}
+  <section id="{{ card.area }}" class="card card-{{ card.area }}">
+    <h2><a data-area="{{ card.area }}" href="/web/{{ card.area }}">{{ card.title }} <span aria-hidden="true">→</span></a></h2>
+    <div class="body"{% if card.fills_in %} data-card="/web/cards/{{ card.area }}" aria-live="polite"{% endif %}>
+      {% if card.content is not none %}
+      {% with c = card.content %}{% include "cards/" ~ card.area ~ ".html" %}{% endwith %}
+      {% else %}
+      <p class="muted small">Reading GitHub…</p>
+      {% endif %}
+    </div>
+  </section>
+  {% endfor %}
+</div>
+<script>
+  // Cards that read GitHub fill in on their own, each as soon as it has been read.
+  for (const body of document.querySelectorAll("[data-card]")) {
+    fetch(body.dataset.card, { credentials: "same-origin" }).then(async (response) => {
+      if (response.status === 401) { location.href = "/web/login?reason=expired"; return; }
+      if (!response.ok) throw new Error(response.status);
+      body.innerHTML = await response.text();
+    }).catch(() => {
+      const failed = document.createElement("p");
+      failed.className = "bad small";
+      failed.textContent = "GitHub could not be read. Reload to try again.";
+      if (body.children.length === 1) body.replaceChildren(failed); else body.append(failed);
+    });
+  }
+</script>
+{% endblock %}

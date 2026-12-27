@@ -1,0 +1,17 @@
+{% from "thread.html" import account_thread %}
+{% if c.error %}<p class="bad small">Fuel could not be read.</p>
+{% elif not (c.fuel.accounts | selectattr("reported") | list) and not c.fuel.reported %}
+<p class="small">No fuel has been reported.</p>
+{% else %}
+<ul class="small stack">
+  {% for a in c.fuel.accounts if a.reported %}
+  <li>
+    <div class="split"><span>{{ a.name }}{% if a.paused %} <span class="attention">paused</span>{% endif %}</span>
+      <span class="num">{{ "%g" % a.used_percent }}% used{% if a.share_percent < 100 %} of {{ a.share_percent | round | int }}%{% endif %}</span></div>
+    {{ account_thread(a) }}
+    <p class="muted">{% if a.pace %}Pace allows {{ a.pace.limit_percent | round | int }}% today. {% endif %}{% if a.resets_at and a.current %}Resets in {{ a.resets_at | until }}.{% endif %}</p>
+  </li>
+  {% endfor %}
+</ul>
+{% if c.sprint %}<p class="small more">Sprint: {{ c.sprint.left_tokens | short }} of {{ c.sprint.budget_tokens | short }} tokens left.</p>{% endif %}
+{% endif %}
