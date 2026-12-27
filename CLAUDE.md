@@ -12,7 +12,7 @@ See [docs/PRD.md](docs/PRD.md) for the full product spec.
 - FastMCP with Streamable HTTP transport
 - MCP OAuth 2.1 (`oauth.py`, `oauth_state.py`) — adapt to Google OAuth (Kindred uses Supabase; replace the Supabase token exchange with Google's)
 - `settings.py` extending a `CoreSettings` base (pydantic-settings)
-- Railway via `mcp/Dockerfile` + `railway.toml`
+- Railway via `mcp/Dockerfile`. The build and deploy settings live on the Railway service, not in this repo: Dockerfile path `mcp/Dockerfile`, health check `/ping` with a 60-second timeout
 - Sentry integration via `sentry_sdk`
 
 ## Key constraints
@@ -75,7 +75,6 @@ migrations/
   001_lachesis_tables.sql   DDL for lachesis_users and lachesis_repos
 docs/
   PRD.md
-railway.toml
 .env.example
 ```
 
