@@ -1,0 +1,15 @@
+{% from "model.html" import standing %}
+{% if c.error %}<p class="bad small">The models' records could not be read.</p>{% else %}
+{% if c.others %}
+<ul class="small stack">
+  {% for m in c.others %}
+  <li data-model="{{ m.model }}">
+    <div class="split"><span>{{ m.name }}</span><span class="muted num">{{ m.runs }} {{ "run" if m.runs == 1 else "runs" }}</span></div>
+    {% for k in m.kinds %}<p class="muted">{{ k.kind }}: {{ standing(k) }}</p>
+    {% else %}<p class="muted">Not tried yet</p>{% endfor %}
+  </li>
+  {% endfor %}
+</ul>
+{% else %}<p class="small">Only Claude models have been used.</p>{% endif %}
+{% if c.claude %}<p class="small muted more">and {{ c.claude | length }} Claude {{ "model" if c.claude | length == 1 else "models" }}</p>{% endif %}
+{% endif %}

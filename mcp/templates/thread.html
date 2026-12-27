@@ -4,3 +4,7 @@
 <div class="thread"><i style="width: {{ [a.used_percent / share * 100, 100] | min | round(1) }}%"></i>
   {%- if a.pace %}<b style="left: {{ [a.pace.limit_percent / share * 100, 99.5] | min | round(1) }}%"></b>{% endif %}</div>
 {% endmacro %}
+{# An Antigravity limit's use, with the point where the factory stops marked. #}
+{% macro limit_thread(l) %}
+<div class="thread"><i style="width: {{ (100 - l.remaining_percent) | round(1) }}%"></i><b style="left: {{ 100 - l.floor_percent }}%"></b></div>
+{% endmacro %}

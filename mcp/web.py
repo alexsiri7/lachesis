@@ -36,8 +36,10 @@ _jinja_env = Environment(
 )
 
 
-def _ago(when: datetime) -> str:
+def _ago(when: datetime | str) -> str:
     """How long ago *when* was, in its largest whole unit."""
+    if isinstance(when, str):
+        when = datetime.fromisoformat(when)
     minutes = max(0, int((datetime.now(UTC) - when).total_seconds() // 60))
     if minutes < 60:
         return f"{minutes}m ago"
@@ -216,6 +218,10 @@ async def _runs(author: _Author) -> dict[str, Any]:
     return web_areas.read_runs(author.user_id)
 
 
+async def _models(author: _Author) -> dict[str, Any]:
+    return await web_areas.read_models(author.user_id)
+
+
 async def _next(author: _Author) -> dict[str, Any]:
     return {"next": await web_areas.read_next()}
 
@@ -263,6 +269,7 @@ AREAS = {
     "backlog": _Area("Next up", _backlog, card=_next),
     "runs": _Area("Factory runs", _runs, known=_runs),
     "fuel": _Area("Fuel and sprint", _fuel, known=_fuel),
+    "models": _Area("Models", _models, card=_models),
     "milestones": _Area("Milestones", _milestones, card=_milestones),
     "audits": _Area("Audits", _audits, card=_audits),
     "projects": _Area("Projects", _projects, known=_known_projects, card=_projects),

@@ -1,5 +1,5 @@
 {% extends "page.html" %}
-{% from "thread.html" import account_thread %}
+{% from "thread.html" import account_thread, limit_thread %}
 {% block area %}
 <section id="fuel">
   {% if not c.fuel.reported and not (c.fuel.accounts | selectattr("reported") | list) %}
@@ -29,17 +29,30 @@
     {% if c.velocity %}<p class="small" data-velocity="{{ c.velocity | join(',') }}">Points delivered, sprint by sprint, oldest first: {{ c.velocity | join(", ") }}.</p>{% endif %}
   </div>
   <div class="panel">
-    <h2>Outside the Claude allowance</h2>
+    <h2>Requesty overflow</h2>
     {% set o = c.fuel.overflow %}
     {% if o.reported %}
-    <p data-overflow-spent="{{ o.spent_usd }}" data-overflow-cap="{{ o.cap_usd }}">Requesty overflow: ${{ "%.2f" | format(o.spent_usd) }} of ${{ "%.2f" | format(o.cap_usd) }} this sprint
+    <p data-overflow-spent="{{ o.spent_usd }}" data-overflow-cap="{{ o.cap_usd }}">${{ "%.2f" | format(o.spent_usd) }} of ${{ "%.2f" | format(o.cap_usd) }} this sprint
       {%- if o.at_cap %} <span class="attention">(at its cap)</span>{% endif %}.</p>
     {% else %}<p class="muted">Requesty overflow has not been reported, so nothing is routed to it.</p>{% endif %}
-    {% for g in (c.fuel.antigravity or {}).groups or [] %}
-    <p>Antigravity, {{ g.group }}: {% for l in g.limits %}{{ l.remaining_percent }}% left ({{ l.window }}){% if not loop.last %}, {% endif %}{% endfor %}
-      {%- if g.paused %} <span class="attention">paused</span>{% endif %}.</p>
-    {% endfor %}
   </div>
   {% endif %}
+  {% for g in c.factory_groups + (c.fuel.antigravity.groups | reject("in", c.factory_groups) | list) %}
+  <div class="panel">
+    <div class="split"><h2>{{ g.group }}</h2><span class="small muted">Google Antigravity</span></div>
+    {% for l in g.limits | sort(attribute="window", reverse=true) %}
+    <div data-antigravity="{{ g.group }}" data-window="{{ l.window }}" data-remaining="{{ l.remaining_percent }}" data-floor="{{ l.floor_percent }}">
+      <p>{{ "This week" if l.window == "weekly" else "Five hours" }}: {{ "%g" % (100 - l.remaining_percent) | round(1) }}% used, {{ "%g" % l.remaining_percent }}% left.</p>
+      {{ limit_thread(l) }}
+      <p class="small muted">The factory stops at {{ "%g" % (100 - l.floor_percent) }}%, leaving the rest to you.
+        {%- if l.current %} Resets in {{ l.resets_at | until }}.{% else %} It has reset since the last reading.{% endif %}</p>
+    </div>
+    {% endfor %}
+    {% if g.paused %}<p class="attention">Paused for {{ g.paused_until | until }}.</p>{% endif %}
+    {% if g not in c.factory_groups %}<p class="small muted">The factory has no model registered here, so it uses none of this.</p>{% endif %}
+    <p class="small muted">Last read {{ c.fuel.antigravity.reported_at | ago }}.</p>
+  </div>
+  {% else %}<div class="panel"><h2>Google Antigravity</h2><p class="muted">Its quota has not been reported.</p></div>
+  {% endfor %}
 </section>
 {% endblock %}
