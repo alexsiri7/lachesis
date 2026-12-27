@@ -8,6 +8,10 @@ The contract these tests set:
 - Each project is an ``<a data-project="owner/repo">`` leading to the project's page.
 - The runs card carries ``data-runs-last-day``; each run on the runs page carries
   ``data-run``, ``data-issue``, ``data-model`` and ``data-tokens``.
+- Each Antigravity limit on the fuel page carries ``data-antigravity`` (its group),
+  ``data-window``, ``data-remaining`` and ``data-floor``.
+- Each model on the models page and card carries ``data-model``, and on the page
+  ``data-runs``; each kind of work it ran carries ``data-kind`` and ``data-kind-runs``.
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from harness import Lachesis, elements_in, scenario, section_of, with_attribute
 
 REPO = "owner/repo"
 OTHER = "owner/other"
-AREAS = {"questions", "backlog", "runs", "fuel", "milestones", "audits", "projects"}
+AREAS = {"questions", "backlog", "runs", "fuel", "models", "milestones", "audits", "projects"}
 
 
 async def _ok(lachesis: Lachesis, tool: str, arguments: dict[str, Any]) -> Any:
@@ -138,3 +142,60 @@ async def test_latest_runs(lachesis: Lachesis) -> None:
     ]
     [card] = with_attribute(elements_in(await lachesis.web_page()), "data-runs-last-day")
     assert card["data-runs-last-day"] == "2"
+
+
+@scenario("progress-reporting", "Gemini fuel")
+async def test_gemini_fuel(lachesis: Lachesis) -> None:
+    await _ok(lachesis, "register_antigravity_models", {"models": ["gemini-4-neon-high"]})
+    resets = (datetime.now(UTC) + timedelta(hours=4)).isoformat()
+    buckets = [
+        {"group": group, "window": window, "remaining_percent": left, "resets_at": resets}
+        for group, window, left in (
+            ("Gemini Models", "weekly", 95),
+            ("Gemini Models", "5h", 60),
+            ("Claude and GPT models", "weekly", 100),
+        )
+    ]
+    await _ok(lachesis, "report_antigravity_fuel", {"buckets": buckets})
+
+    card = section_of(await lachesis.web_page(), "fuel")
+    limits = with_attribute(elements_in(await lachesis.web_page("/web/fuel")), "data-window")
+
+    [group] = with_attribute(elements_in(card), "data-antigravity")
+    assert group["data-antigravity"] == "Gemini Models"
+    assert "5% used" in card
+    gemini = {e["data-window"]: e for e in limits if e["data-antigravity"] == "Gemini Models"}
+    assert {window: float(e["data-remaining"]) for window, e in gemini.items()} == {
+        "weekly": 95,
+        "5h": 60,
+    }
+    assert all(float(e["data-floor"]) > 0 for e in gemini.values())
+
+
+@scenario("progress-reporting", "A Gemini model's record")
+async def test_a_gemini_models_record(lachesis: Lachesis) -> None:
+    await _ok(lachesis, "register_repo", {"repo": REPO})
+    lachesis.github.on("GET", f"/repos/{REPO}/issues", json=[_issue(REPO, 12, "Card the wool")])
+    models = ["gemini-4-neon-high", "gemini-4-hydrogen-high"]
+    await _ok(lachesis, "register_antigravity_models", {"models": models})
+    for model, kind in (
+        ("claude-one", "implementation"),
+        ("antigravity/gemini-4-neon-high", "triage"),
+    ):
+        run = {"repo": REPO, "issue": 12, "model": model, "kind": kind}
+        await _ok(lachesis, "report_usage", {**run, "tokens_in": 1000, "tokens_out": 10})
+
+    found = elements_in(section_of(await lachesis.web_page("/web/models"), "models"))
+
+    assert [(e["data-model"], e["data-runs"]) for e in with_attribute(found, "data-model")] == [
+        ("antigravity/gemini-4-neon-high", "1"),
+        ("antigravity/gemini-4-hydrogen-high", "0"),
+        ("claude-one", "1"),
+    ]
+    kinds = [(e["data-kind"], e["data-kind-runs"]) for e in with_attribute(found, "data-kind")]
+    assert kinds == [("triage", "1"), ("implementation", "1")]
+    card = elements_in(await lachesis.web_page("/web/cards/models"))
+    assert [e["data-model"] for e in with_attribute(card, "data-model")] == [
+        "antigravity/gemini-4-neon-high",
+        "antigravity/gemini-4-hydrogen-high",
+    ]

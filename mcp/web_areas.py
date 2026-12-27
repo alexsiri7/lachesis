@@ -26,6 +26,8 @@ from tools import questions as question_tools
 from tools import requirements as requirement_tools
 from tools.audits import audit_history
 from tools.requirements import _IN_PROGRESS_LABEL, _NEEDS_AUTHOR_LABEL, waiting_on_author
+from tools.routing import ANTIGRAVITY_PREFIX, is_antigravity, is_claude
+from tools.scorecard import read_scorecard
 from tools.specs import read_spec_progress, spec_change_status, uses_specs
 from tools.sprints import current_budget, velocity
 
@@ -68,9 +70,16 @@ def read_open_questions(user_id: str) -> dict[str, Any]:
 
 
 async def read_fuel_area(user_id: str) -> dict[str, Any]:
-    """Fuel, the current sprint and the velocity."""
+    """Fuel, the current sprint and the velocity. ``factory_groups`` holds the Antigravity
+    groups the factory has a registered model in, the ones the dashboard has room for."""
+    fuel = await fuel_tools.read_fuel()
+    groups = fuel["antigravity"]["groups"]
+    used = [
+        fuel_tools.antigravity_group(model, groups) for model in db.list_antigravity_models(user_id)
+    ]
     return {
-        "fuel": await fuel_tools.read_fuel(),
+        "fuel": fuel,
+        "factory_groups": [group for group in groups if group in used],
         "sprint": current_budget(user_id, datetime.now(UTC)),
         "velocity": velocity(user_id),
     }
@@ -184,6 +193,43 @@ async def read_audits(user_id: str) -> dict[str, Any]:
         **history,
         "due_count": sum(1 for audit in audits if audit["due"]),
         "finding_count": sum(len(audit["open_findings"]) for audit in audits),
+    }
+
+
+def _runs_on(model: str) -> str:
+    """What pays for *model*'s runs."""
+    if is_antigravity(model):
+        return "Google Antigravity"
+    return "Claude allowance" if is_claude(model) else "Requesty"
+
+
+async def read_models(user_id: str) -> dict[str, Any]:
+    """Each model's record on the scorecard, the kinds of work it never ran left out: the
+    models other than Claude first, with the registered ones that have not run yet."""
+    scores = {score["model"]: score["kinds"] for score in (await read_scorecard())["models"]}
+    for model in db.list_antigravity_models(user_id):
+        scores.setdefault(f"{ANTIGRAVITY_PREFIX}{model}", [])
+    models = []
+    for model, kinds in scores.items():
+        ran = [
+            {**kind, "tokens": kind["tokens_in"] + kind["tokens_out"]}
+            for kind in kinds
+            if kind["runs"]
+        ]
+        models.append(
+            {
+                "model": model,
+                "name": model.removeprefix(ANTIGRAVITY_PREFIX),
+                "runs_on": _runs_on(model),
+                "claude": is_claude(model),
+                "runs": sum(kind["runs"] for kind in ran),
+                "kinds": ran,
+            }
+        )
+    models.sort(key=lambda model: (model["claude"], -model["runs"], model["name"]))
+    return {
+        "others": [model for model in models if not model["claude"]],
+        "claude": [model for model in models if model["claude"]],
     }
 
 

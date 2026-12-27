@@ -144,7 +144,7 @@ The system SHALL offer web pages showing the same cross-repository picture as th
 
 ### Requirement: The web view opens on a dashboard
 
-The web view SHALL open on a dashboard with one card for each area: what waits on the author, what is next, factory runs, fuel and the sprint, milestones, audits, and projects. Each card SHALL show the area's current state in brief and SHALL lead to a page showing that area in full, and every page SHALL lead back to the dashboard. The dashboard SHALL be usable on a phone.
+The web view SHALL open on a dashboard with one card for each area: what waits on the author, what is next, factory runs, fuel and the sprint, models, milestones, audits, and projects. Each card SHALL show the area's current state in brief and SHALL lead to a page showing that area in full, and every page SHALL lead back to the dashboard. The dashboard SHALL be usable on a phone.
 
 #### Scenario: Going into an area
 - GIVEN the signed-in author opens the web view
@@ -199,6 +199,27 @@ The web view SHALL show fuel as reading fuel returns it: for every registered Cl
 - GIVEN no fuel has been reported
 - WHEN the signed-in author opens the web view
 - THEN the fuel section says no fuel has been reported
+
+### Requirement: The web view shows the Antigravity quota
+
+The web view SHALL show, with the fuel, each Google Antigravity model group's use of its weekly and five-hour limits, the point where the factory stops, when each resets, whether the group is paused, and when the quota was last read. The dashboard's fuel card SHALL show the weekly use of the groups the factory has a registered model in.
+
+#### Scenario: Gemini fuel
+- GIVEN the Gemini Models group reported 95 percent left of its week, and a registered Gemini model
+- WHEN the signed-in author opens the web view
+- THEN the fuel card shows Gemini Models 5 percent used
+- AND the fuel page shows both of its limits, with what is left and the floor kept for the author
+
+### Requirement: The web view shows each model's record
+
+The web view SHALL show every model on the scorecard, and every registered Antigravity model not yet run, those other than Claude first: what pays for its runs and, for each kind of work it ran, its runs, those merged without rework, retries, tokens, and the largest issue size it is trusted with. The dashboard's models card SHALL show the models other than Claude.
+
+#### Scenario: A Gemini model's record
+- GIVEN a registered Antigravity model with one triage run and another with none
+- AND a Claude model with one implementation run
+- WHEN the signed-in author opens the models page
+- THEN the first model is shown with one triage run, and the second as not tried yet
+- AND the Claude model is listed after both
 
 ### Requirement: The web view shows the backlog and what is next
 

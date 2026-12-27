@@ -1,6 +1,7 @@
-{% from "thread.html" import account_thread %}
+{% from "thread.html" import account_thread, limit_thread %}
 {% if c.error %}<p class="bad small">Fuel could not be read.</p>
-{% elif not (c.fuel.accounts | selectattr("reported") | list) and not c.fuel.reported %}
+{% else %}
+{% if not (c.fuel.accounts | selectattr("reported") | list) and not c.fuel.reported %}
 <p class="small">No fuel has been reported.</p>
 {% else %}
 <ul class="small stack">
@@ -14,4 +15,17 @@
   {% endfor %}
 </ul>
 {% if c.sprint %}<p class="small more">Sprint: {{ c.sprint.left_tokens | short }} of {{ c.sprint.budget_tokens | short }} tokens left.</p>{% endif %}
+{% endif %}
+{% if c.factory_groups %}
+<ul class="small stack more">
+  {% for g in c.factory_groups %}{% for l in g.limits if l.window == "weekly" %}
+  <li data-antigravity="{{ g.group }}">
+    <div class="split"><span>{{ g.group }}{% if g.paused %} <span class="attention">paused</span>{% endif %}</span>
+      <span class="num">{{ "%g" % (100 - l.remaining_percent) | round(1) }}% used</span></div>
+    {{ limit_thread(l) }}
+    <p class="muted">The factory stops at {{ "%g" % (100 - l.floor_percent) }}%. {% if l.current %}Resets in {{ l.resets_at | until }}.{% endif %}</p>
+  </li>
+  {% endfor %}{% endfor %}
+</ul>
+{% endif %}
 {% endif %}

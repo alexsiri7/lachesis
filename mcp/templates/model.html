@@ -1,0 +1,31 @@
+{# What a model has earned at a kind of work: the issue sizes it is trusted with there. #}
+{% macro standing(k) %}
+{%- if k.trusted_up_to %}trusted up to {{ k.trusted_up_to }} {{ "point" if k.trusted_up_to == 1 else "points" }}{% else %}not trusted yet{% endif %}
+{%- endmacro %}
+{% macro model(m) %}
+<div class="panel" data-model="{{ m.model }}" data-runs="{{ m.runs }}">
+  <div class="split"><h2>{{ m.name }}</h2><span class="small muted">{{ m.runs_on }}</span></div>
+  {% for k in m.kinds %}
+  <div data-kind="{{ k.kind }}" data-kind-runs="{{ k.runs }}" data-trusted-up-to="{{ k.trusted_up_to or '' }}">
+    <div class="split"><span>{{ k.kind }}</span><span class="{{ '' if k.trusted else 'muted' }}">{{ standing(k) }}</span></div>
+    <p class="small muted">{{ k.runs }} {{ "run" if k.runs == 1 else "runs" }}, {{ k.merged_without_rework }} merged without rework, {{ k.retries }} {{ "retry" if k.retries == 1 else "retries" }}
+      {%- if k.audit_findings %}, {{ k.audit_findings }} audit {{ "finding" if k.audit_findings == 1 else "findings" }}{% endif %}.
+      {{ (k.tokens // k.runs) | short }} tokens a run
+      {%- if k.tokens_per_point %}, {{ k.tokens_per_point | int | short }} a point{% endif %}
+      {%- if k.cost_usd %}, ${{ "%.2f" | format(k.cost_usd) }} in all{% endif %}.</p>
+    {% if k.sizes %}
+    <details class="small">
+      <summary>By issue size</summary>
+      <div class="scroll"><table>
+        <thead><tr><th>Points</th><th>Runs</th><th>No rework</th><th>Retries</th><th>Tokens a point</th></tr></thead>
+        <tbody>{% for s in k.sizes %}
+          <tr><td>{{ s.size }}</td><td>{{ s.runs }}</td><td>{{ s.merged_without_rework }}</td><td>{{ s.retries }}</td><td>{{ s.tokens_per_point | int | short if s.tokens_per_point else "–" }}</td></tr>
+        {% endfor %}</tbody>
+      </table></div>
+    </details>
+    {% endif %}
+  </div>
+  {% else %}<p class="muted">Registered, but not tried yet.</p>
+  {% endfor %}
+</div>
+{% endmacro %}

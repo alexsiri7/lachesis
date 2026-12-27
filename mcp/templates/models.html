@@ -1,0 +1,9 @@
+{% extends "page.html" %}
+{% from "model.html" import model %}
+{% block area %}
+<section id="models">
+  <p class="small muted head">A model is trusted with a kind of work after five clean runs in a row, up to the size of the issues it did them on. Two failures in its last five runs lower that.</p>
+  {% for m in c.others %}{{ model(m) }}{% else %}<p>Only Claude models have been used.</p>{% endfor %}
+  {% if c.claude %}<h2 class="head">Claude models</h2>{% for m in c.claude %}{{ model(m) }}{% endfor %}{% endif %}
+</section>
+{% endblock %}
