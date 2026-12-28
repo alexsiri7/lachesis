@@ -213,19 +213,70 @@ async def test_earning_trust(lachesis: Lachesis) -> None:
     assert (await factory.size_entry(HAIKU, "triage", 1))["trusted"] is True
 
 
+@scenario("model-routing", "Trying common sizes at once")
+async def test_trying_common_sizes_at_once(lachesis: Lachesis) -> None:
+    factory = await Factory(lachesis).start()
+    await factory.runs(SONNET, "triage", 1, 5, tokens=10)
+
+    five = await factory.route("implementation", 5)
+    eight = await factory.route("implementation", 8)
+
+    assert (five["model"], five["trial"]) == (SONNET, True)
+    assert eight["model"] != SONNET
+
+
 @scenario("model-routing", "Stepping up a size")
 async def test_stepping_up_a_size(lachesis: Lachesis) -> None:
     factory = await Factory(lachesis).start()
-    await factory.runs(SONNET, "tests", 2, 5)
-    await factory.runs(SONNET, "implementation", 2, 5, tokens=10)
-    await factory.runs(OPUS, "implementation", 2, 2, tokens=100)
+    await factory.runs(SONNET, "tests", 5, 5)
+    await factory.runs(SONNET, "implementation", 5, 5, tokens=10)
+    await factory.runs(OPUS, "implementation", 5, 2, tokens=100)
 
-    three = await factory.route("implementation", 3)
-    five = await factory.route("implementation", 5)
+    eight = await factory.route("implementation", 8)
+    thirteen = await factory.route("implementation", 13)
 
-    assert three["model"] == SONNET
-    assert three["trial"] is True
-    assert five["model"] != SONNET
+    assert (eight["model"], eight["trial"]) == (SONNET, True)
+    assert thirteen["model"] != SONNET
+
+
+@scenario("model-routing", "A review is never a trial")
+async def test_a_review_is_never_a_trial(lachesis: Lachesis) -> None:
+    factory = await Factory(lachesis).start()
+    await factory.runs(SONNET, "triage", 1, 5, tokens=10)
+    assert (await factory.route("implementation", 1))["model"] == SONNET
+
+    review = await factory.route("review", 1)
+
+    assert review["model"] != SONNET
+    assert review["trial"] is False
+
+
+@scenario("model-routing", "A failing model stops being tried")
+async def test_a_failing_model_stops_being_tried(lachesis: Lachesis) -> None:
+    factory = await Factory(lachesis).start()
+    await factory.runs(SONNET, "triage", 1, 5, tokens=10)
+    await factory.runs(SONNET, "implementation", 3, 2, tokens=10, rework=2)
+    assert (await factory.route("implementation", 3))["model"] == SONNET
+
+    await factory.runs(SONNET, "implementation", 3, 1, tokens=10, rework=1)
+    routed = await factory.route("implementation", 3)
+
+    assert routed["model"] != SONNET
+    assert routed["trial"] is False
+
+
+@scenario("model-routing", "Stored size used")
+async def test_stored_size_used(lachesis: Lachesis) -> None:
+    factory = await Factory(lachesis).start()
+    [issue] = await factory.runs(OPUS, "triage", 3, 1, closed=False)
+
+    routed = await _ok(
+        lachesis,
+        "route_run",
+        {"kind": "implementation", "repo": REPO, "issue": issue},
+    )
+
+    assert routed["size"] == 3
 
 
 @scenario("model-routing", "Losing trust")

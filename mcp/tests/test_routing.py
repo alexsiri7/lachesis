@@ -53,9 +53,11 @@ def _run(
     cost_usd: float | None = None,
     repo_name: str = _REPO,
     size: int | None = None,
+    created_at: datetime | None = None,
 ) -> dict[str, Any]:
     return {
         "id": issue,
+        "created_at": created_at or datetime.now(UTC),
         "repo_name": repo_name,
         "size": size,
         "issue": issue,
@@ -245,6 +247,10 @@ def _sized(
     return [_run(n, kind, model, size=size, **extra) for n in range(first, first + count)]
 
 
+def _all_closed(runs: list[dict[str, Any]]) -> dict[str, set[int]]:
+    return {_REPO: {run["issue"] for run in runs}}
+
+
 def _route_sized(runs: list[dict[str, Any]], kind: str, size: int) -> dict[str, Any]:
     closed = {_REPO: {run["issue"] for run in runs}}
     return route(kind, runs, closed, _fuel(), _CLAUDE_PRICE, False, size=size)
@@ -296,16 +302,18 @@ def test_failures_at_a_smaller_size_inside_the_streak_keep_a_model_off_it() -> N
         assert (result["model"], result["candidates"]) == ("claude", [])
 
 
-def test_trust_from_runs_never_sized_holds_at_one_point_and_trials_the_next() -> None:
+def test_trust_from_runs_never_sized_holds_at_one_point_and_trials_up_to_five() -> None:
     runs = _trusted(cost_usd=_CHEAP)
 
     one = _route_sized(runs, "triage", 1)
     two = _route_sized(runs, "triage", 2)
-    three = _route_sized(runs, "triage", 3)
+    five = _route_sized(runs, "triage", 5)
+    eight = _route_sized(runs, "triage", 8)
 
     assert (one["model"], one["trial"]) == (_DEEPSEEK, False)
     assert (two["model"], two["trial"]) == (_DEEPSEEK, True)
-    assert three["model"] == "claude"
+    assert (five["model"], five["trial"]) == (_DEEPSEEK, True)
+    assert eight["model"] == "claude"
 
 
 def test_cost_per_point_lets_a_pricier_model_win_on_fewer_tokens() -> None:
@@ -319,24 +327,89 @@ def test_cost_per_point_lets_a_pricier_model_win_on_fewer_tokens() -> None:
 
 
 def test_a_trial_steps_up_one_size_above_the_trusted_one() -> None:
-    """Scenario: Stepping up a size — trusted up to 2 points, trialled at 3, not at 5."""
-    runs = _sized(_DEEPSEEK, "tests", 2, 1, cost_usd=_CHEAP)
+    """Scenario: Stepping up a size — trusted up to 5 points, trialled at 8, not at 13."""
+    runs = _sized(_DEEPSEEK, "tests", 5, 1, cost_usd=_CHEAP)
 
-    three = _route_sized(runs, "tests", 3)
-    five = _route_sized(runs, "tests", 5)
+    eight = _route_sized(runs, "tests", 8)
+    thirteen = _route_sized(runs, "tests", 13)
 
-    assert (three["model"], three["trial"]) == (_DEEPSEEK, True)
-    assert (five["model"], five["trial"], five["candidates"]) == ("claude", False, [])
+    assert (eight["model"], eight["trial"]) == (_DEEPSEEK, True)
+    assert (thirteen["model"], thirteen["candidates"]) == ("claude", [])
 
 
-def test_a_new_kind_is_trialled_at_one_point_first() -> None:
+def test_a_review_is_never_a_trial() -> None:
+    """Scenario: A review is never a trial — though the model may try every other kind."""
+    runs = _sized(_DEEPSEEK, "triage", 1, 1, cost_usd=_CHEAP)
+    agy = "antigravity/gemini-4-neon-high"
+    runs += _sized(agy, "triage", 1, 11)
+
+    result = route(
+        "review", runs, _all_closed(runs), _fuel(), _CLAUDE_PRICE, False, size=1, antigravity=[agy]
+    )
+
+    assert (result["model"], result["trial"], result["candidates"]) == ("claude", False, [])
+
+
+@pytest.mark.parametrize(
+    ("failures", "days_ago", "trial"), [(2, 0, True), (3, 0, False), (3, 8, True)]
+)
+def test_trials_stop_for_a_week_after_three_failures_in_five(
+    failures: int, days_ago: int, trial: bool
+) -> None:
+    """Scenario: A failing model stops being tried."""
+    agy = "antigravity/gemini-4-neon-high"
+    at = datetime.now(UTC) - timedelta(days=days_ago)
+    runs = _sized(agy, "triage", 1, 1)
+    runs += _sized(agy, "implementation", 3, 11, 5 - failures, created_at=at)
+    runs += _sized(agy, "implementation", 3, 21, failures, created_at=at, rework=1)
+
+    result = route(
+        "implementation",
+        runs,
+        _all_closed(runs),
+        _fuel(),
+        _CLAUDE_PRICE,
+        False,
+        size=3,
+        antigravity=[agy],
+    )
+
+    assert result["trial"] is trial
+
+
+def test_an_implementation_run_on_antigravity_names_the_claude_account_that_reviews_it() -> None:
+    """Scenarios: Claude reviews a trial, and No trial without its reviewer."""
+    agy = "antigravity/gemini-4-neon-high"
+    runs = _sized(agy, "triage", 1, 1)
+
+    def routed(emergency: bool = False, **status: object) -> dict[str, Any]:
+        accounts = [_status("main", **status)]
+        return route(
+            "implementation",
+            runs,
+            _all_closed(runs),
+            _fuel(),
+            _CLAUDE_PRICE,
+            emergency,
+            accounts,
+            size=3,
+            antigravity=[agy],
+        )
+
+    trial = routed()
+    assert (trial["via"], trial["trial"], trial["account"]) == ("antigravity", True, "main")
+    assert routed(within_pace=False)["via"] is None
+    assert routed(emergency=True)["via"] == "allowance"
+
+
+def test_a_new_kind_is_trialled_up_to_five_points() -> None:
     runs = _sized(_DEEPSEEK, "triage", 1, 1, cost_usd=_CHEAP)
 
-    one = _route_sized(runs, "tests", 1)
-    two = _route_sized(runs, "tests", 2)
+    five = _route_sized(runs, "tests", 5)
+    eight = _route_sized(runs, "tests", 8)
 
-    assert (one["model"], one["trial"]) == (_DEEPSEEK, True)
-    assert two["model"] == "claude"
+    assert (five["model"], five["trial"]) == (_DEEPSEEK, True)
+    assert eight["model"] == "claude"
 
 
 def test_a_trial_wins_a_tie_with_claude() -> None:

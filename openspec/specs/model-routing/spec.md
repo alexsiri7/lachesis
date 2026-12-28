@@ -91,12 +91,55 @@ A model SHALL lose trust at a size after two failures in its last five runs of t
 
 ### Requirement: New models trial from the lowest risk up
 
-New models SHALL trial on triage and summarising before any other kind, SHALL trial on a kind only once trusted on a lower-risk one, and SHALL trial on 1-point work of a kind before larger sizes, stepping up one size at a time.
+New models SHALL trial on triage and summarising before any other kind, and SHALL trial on a kind only once trusted on a lower-risk one. So that a trial takes days rather than weeks, a model SHALL trial on any size up to 5 points of a kind from the start, and above that on one size over the largest it is trusted at.
+
+#### Scenario: Trying common sizes at once
+- GIVEN a model trusted for triage with no implementation runs
+- WHEN a 5-point implementation run is routed
+- THEN the model may run it on trial
 
 #### Scenario: Stepping up a size
-- GIVEN a model trusted for implementation up to 2 points
-- WHEN it is next trialled on implementation
-- THEN the trial is a 3-point issue
+- GIVEN a model trusted for implementation up to 5 points
+- WHEN it is next trialled on work larger than that
+- THEN the trial is an 8-point issue, not a 13-point one
+
+### Requirement: A trial is checked by a trusted model
+
+Work done on trial SHALL be reviewed by a model trusted for review, never by one on trial, so a review SHALL never itself be a trial. An implementation run on Antigravity SHALL be planned and reviewed by Claude: it SHALL be routed only while a Claude account can take that part, and the answer SHALL name that account. An emergency SHALL NOT be an implementation trial.
+
+#### Scenario: A review is never a trial
+- GIVEN a model trusted for triage and not for review
+- WHEN a review run is routed
+- THEN the model does not run it
+
+#### Scenario: Claude reviews a trial
+- GIVEN an Antigravity model that may trial implementation and a Claude account with allowance
+- WHEN a 3-point implementation run is routed
+- THEN the Antigravity model runs it on trial
+- AND the answer names the Claude account that plans and reviews it
+
+#### Scenario: No trial without its reviewer
+- GIVEN an Antigravity model that may trial implementation and no Claude account with allowance the run may use
+- WHEN a 3-point implementation run is routed
+- THEN the Antigravity model does not run it
+
+### Requirement: Trials that keep failing stop
+
+A model SHALL NOT be tried on a kind of work while three of its last five judged runs of that kind failed, until a week has passed since the last of them.
+
+#### Scenario: A failing model stops being tried
+- GIVEN a model whose last three implementation trials all failed
+- WHEN an implementation run it could otherwise trial is routed
+- THEN a trusted model runs it
+
+### Requirement: A run is routed at its issue's size
+
+When a run is routed for an issue with no size given, the system SHALL use the size stored for that issue.
+
+#### Scenario: Stored size used
+- GIVEN an issue sized at 3 points
+- WHEN an implementation run is routed for that issue without giving a size
+- THEN it is routed as a 3-point run
 
 ### Requirement: Trials are budgeted
 

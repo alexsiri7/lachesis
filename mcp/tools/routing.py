@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import EllipsisType
 from typing import Any, get_args
 
@@ -14,11 +14,19 @@ from settings import settings
 from .fuel import antigravity_group, read
 from .repos import _require_user_id
 from .requirements import _resolve_repo
-from .scorecard import TRIAL_KINDS, _kind_score, closed_issues, failed, scorecard
+from .scorecard import TRIAL_KINDS, _kind_score, closed_issues, failed, merged, scorecard
 
 CLAUDE = "claude"
 ANTIGRAVITY = "antigravity"
 ANTIGRAVITY_PREFIX = f"{ANTIGRAVITY}/"
+# A new model may be tried at once on any size up to this, then one size above its trust.
+TRIAL_UP_TO = 5
+# Trials of a kind stop at this many failures in a model's last judged runs of it, for a week.
+_STOP_FAILURES, _STOP_WINDOW, _STOP_FOR = 3, 5, timedelta(days=7)
+# A review is the trusted check on other work, trials included, so it is never itself a trial.
+_NEVER_TRIALLED = ("review",)
+# Claude plans and reviews these runs whichever model writes them, so they need its fuel too.
+_CLAUDE_REVIEWS = ("implementation",)
 _AGY_MODEL = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 
 
@@ -113,21 +121,37 @@ def _trial(score: dict[str, Any], size: int | None) -> bool | None:
     False when it is trusted for it, None when it may not run it.
 
     With no *size* only kind trust counts. Otherwise a model trusted at *size* or larger
-    runs it, and a trial steps up one size above the largest it is trusted at, starting
-    at 1 point of a kind the model may trial.
+    runs it, and a trial takes any size up to TRIAL_UP_TO of a kind the model may trial,
+    and above that one size over the largest it is trusted at.
     """
     if size is None:
         return False if score["trusted"] else None
     up_to = score["trusted_up_to"]
     if up_to is not None and size <= up_to:
         return False
-    index = db.SIZES.index(size)
-    below = db.SIZES[index - 1] if index else None
-    if up_to is not None and up_to == below:
-        return True
-    if up_to is None and below is None and score["may_trial"]:
-        return True
-    return None
+    if size <= TRIAL_UP_TO:
+        return True if score["may_trial"] else None
+    return True if up_to == db.SIZES[db.SIZES.index(size) - 1] else None
+
+
+def trials_stopped(
+    runs: list[dict[str, Any]],
+    closed: dict[str, set[int]],
+    model: str,
+    kind: str,
+    now: datetime,
+) -> bool:
+    """Return whether *model* has failed too much at *kind* to be tried on it for now: 3 of
+    its last 5 judged runs of the kind failed, the last of them within a week of *now*."""
+    judged = [
+        run
+        for run in runs
+        if run["model"] == model and run["kind"] == kind and (merged(run, closed) or failed(run))
+    ][-_STOP_WINDOW:]
+    return (
+        sum(1 for run in judged if failed(run)) >= _STOP_FAILURES
+        and now - judged[-1]["created_at"] < _STOP_FOR
+    )
 
 
 def ran_on_trial(runs: list[dict[str, Any]], index: int, closed: dict[str, set[int]]) -> bool:
@@ -186,6 +210,7 @@ def options(
     trusted_only: bool = False,
     antigravity: list[str] | None = None,
     agy_trusted_only: bool | None = None,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Return the models a *kind* run of *size* may use, cheapest first.
 
@@ -201,8 +226,20 @@ def options(
     cost of a model is its tokens per point delivered on *kind* at its price, when every
     model has delivered points of *kind*, else its price per token. On a tie a trial goes
     before a trusted model, so that models earn trust, then Claude before overflow, and
-    CLAUDE first.
+    CLAUDE first. No model is on trial for a review, nor for a kind its trials are stopped
+    for at *now* (:func:`trials_stopped`).
     """
+    now = now or datetime.now(UTC)
+    if agy_trusted_only is None:
+        agy_trusted_only = trusted_only
+    if kind in _NEVER_TRIALLED:
+        trusted_only = agy_trusted_only = True
+
+    def may_run(model: str, trial: bool | None, only_trusted: bool) -> bool:
+        if not trial:
+            return trial is False
+        return not only_trusted and not trials_stopped(runs, closed, model, kind, now)
+
     known = prices(runs)
     scores = {
         entry["model"]: next(score for score in entry["kinds"] if score["kind"] == kind)
@@ -213,16 +250,14 @@ def options(
         if model == CLAUDE or is_antigravity(model) or not (is_claude(model) or model in known):
             continue
         trial = _trial(score, size)
-        if trial is False or (trial and not trusted_only):
+        if may_run(model, trial, trusted_only):
             found.append(_option(model, trial, score, known.get(model, claude_price)))
-    if agy_trusted_only is None:
-        agy_trusted_only = trusted_only
     for model in antigravity or []:
         score = scores.get(model)
         if score is None:
             score = {**_kind_score([], closed), "may_trial": kind in TRIAL_KINDS}
         trial = _trial(score, size)
-        if trial is False or (trial and not agy_trusted_only):
+        if may_run(model, trial, agy_trusted_only):
             found.append(_option(model, trial, score, claude_price))
     by_point = all(option["usd_per_point"] is not None for option in found)
     return sorted(
@@ -237,11 +272,13 @@ def options(
     )
 
 
-def _option(model: str, trial: bool, score: dict[str, Any] | None, price: float) -> dict[str, Any]:
+def _option(
+    model: str, trial: bool | None, score: dict[str, Any] | None, price: float
+) -> dict[str, Any]:
     tokens_per_point = score["tokens_per_point"] if score is not None else None
     return {
         "model": model,
-        "trial": trial,
+        "trial": bool(trial),
         "usd_per_million_tokens": price,
         "tokens_per_point": tokens_per_point,
         "usd_per_point": (
@@ -279,7 +316,11 @@ def route(
     trusted at ahead of Claude and overflow, to use the Antigravity plan's quota; an
     *emergency*, or a run with no size, it takes only when Claude cannot: when no account
     has allowance the run may use, or every one is ahead of its pace. ``model`` is then the
-    agy model id, without the ``antigravity/`` prefix."""
+    agy model id, without the ``antigravity/`` prefix.
+
+    An implementation run on Antigravity is still planned and reviewed by Claude: it needs a
+    Claude account like any other, which the choice names as ``account``, and an *emergency*
+    is never a trial of it."""
     if agy_no_trials is ...:
         agy_no_trials = no_trials
     ranked = options(
@@ -305,6 +346,11 @@ def route(
     if accounts:
         account, held_by_pace = choose_account(accounts, emergency)
         claude_available = account is not None
+    if kind in _CLAUDE_REVIEWS:
+        if not claude_available:
+            agy = []
+        elif emergency:
+            agy = [option for option in agy if not option["trial"]]
     work = f"{kind} at {size} points" if size is not None else kind
 
     def choose(option: dict[str, Any] | None, via: str | None, reason: str) -> dict[str, Any]:
@@ -320,7 +366,12 @@ def route(
             "model": model,
             "trial": option["trial"] if option is not None else False,
             "via": via,
-            "account": account["name"] if account is not None and via == "allowance" else None,
+            "account": (
+                account["name"]
+                if account is not None
+                and (via == "allowance" or (via == ANTIGRAVITY and kind in _CLAUDE_REVIEWS))
+                else None
+            ),
             "reason": reason,
             "claude_available": claude_available,
             "overflow_available": overflow_available,
@@ -403,8 +454,9 @@ async def route_run(
     issue: int | None = None,
 ) -> dict[str, Any]:
     """Return the model for a run of *kind* on an issue of *size* points, derived from the
-    scorecard, the observed prices and the latest fuel report. With no *size*, only trust
-    for the kind counts. *emergency* lets the run draw on the reserve. No trial runs once
+    scorecard, the observed prices and the latest fuel report. With no *size*, the stored
+    size of the *issue* in *repo* is used; without one either, only trust for the kind
+    counts. *emergency* lets the run draw on the reserve. No trial runs once
     the sprint's trials have spent its trial share, nor on the *issue* in *repo* the run
     is for when its last run of *kind* was a trial that failed: a trusted model redoes it."""
     from .sprints import current_budget, trial_share
@@ -422,6 +474,8 @@ async def route_run(
     no_trials = None
     if repo is not None and issue is not None:
         repo = await _resolve_repo(repo, require_registered=True)
+        if size is None:
+            size = db.sizes_by_issue(user_id, repo).get((repo, issue))
         if failed_trial(runs, closed, repo, issue, kind):
             no_trials = f"a trial of {kind} failed on {repo}#{issue}"
     # Antigravity trials run on the author's Antigravity plan: only a failed trial on

@@ -167,6 +167,29 @@ async def test_antigravity_when_claude_is_short(lachesis: Lachesis) -> None:
     assert routed["trial"] is False
 
 
+@scenario("model-routing", "Claude reviews a trial")
+async def test_claude_reviews_a_trial(lachesis: Lachesis) -> None:
+    await _factory(lachesis, claude_used_percent=10)
+    await _clean_triage_runs(lachesis, 5)
+
+    routed = await _ok(lachesis, "route_run", {"kind": "implementation", "size": 3})
+
+    assert (routed["via"], routed["model"]) == ("antigravity", AGY)
+    assert routed["trial"] is True
+    assert routed["account"] == "factory"
+
+
+@scenario("model-routing", "No trial without its reviewer")
+async def test_no_trial_without_its_reviewer(lachesis: Lachesis) -> None:
+    await _factory(lachesis, claude_used_percent=100)
+    await _clean_triage_runs(lachesis, 5)
+
+    routed = await _ok(lachesis, "route_run", {"kind": "implementation", "size": 3})
+
+    assert routed["via"] != "antigravity"
+    assert routed["model"] != AGY
+
+
 async def test_registration_checks_model_ids_and_turns_off(lachesis: Lachesis) -> None:
     bad = await lachesis.call_tool(
         "register_antigravity_models", {"models": ["x; rm -rf /"]}
