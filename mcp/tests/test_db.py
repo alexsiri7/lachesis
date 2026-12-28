@@ -768,6 +768,7 @@ def test_record_run_outcome_stores_it_against_the_latest_run_with_its_event() ->
         "issue": 160,
         "kind": "implementation",
         "outcome": "rework",
+        "model": None,
     }
     assert event_call[0][1] == {
         "user_id": "uid",

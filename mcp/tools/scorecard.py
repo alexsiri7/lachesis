@@ -29,7 +29,7 @@ def _pulls_key(repo: str) -> str:
     return f"{repo}/pulls"
 
 
-def _merged(run: dict[str, Any], closed: dict[str, set[int]]) -> bool:
+def merged(run: dict[str, Any], closed: dict[str, set[int]]) -> bool:
     """Return whether *run*'s work is over: its issue closed or, for a review, which names
     the pull request it read, that pull request merged or closed."""
     repo = run["repo_name"]
@@ -44,7 +44,7 @@ def _judge(runs: list[dict[str, Any]], closed: dict[str, set[int]]) -> list[tupl
     judged: list[tuple[int, bool]] = []
     for run in runs:
         clean = not failed(run)
-        if _merged(run, closed) or not clean:
+        if merged(run, closed) or not clean:
             judged.append((run["size"] or db.SIZES[0], clean))
     return judged
 
@@ -53,7 +53,7 @@ def _totals(runs: list[dict[str, Any]], closed: dict[str, set[int]]) -> dict[str
     return {
         "runs": len(runs),
         "merged_without_rework": sum(
-            1 for run in runs if _merged(run, closed) and not run["rework"]
+            1 for run in runs if merged(run, closed) and not run["rework"]
         ),
         "retries": sum(run["retries"] for run in runs),
         "audit_findings": sum(run["audit_findings"] for run in runs),
@@ -67,7 +67,7 @@ def _per_point(sized: list[dict[str, Any]], closed: dict[str, set[int]]) -> dict
     """Tokens and cost of the *sized* runs per point delivered: the sizes of their issues
     that merged, each issue counted once. None while none merged."""
     delivered = {
-        (run["repo_name"], run["issue"]): run["size"] for run in sized if _merged(run, closed)
+        (run["repo_name"], run["issue"]): run["size"] for run in sized if merged(run, closed)
     }
     points = sum(delivered.values())
     tokens = sum(run["tokens_in"] + run["tokens_out"] for run in sized)
@@ -135,12 +135,17 @@ def scorecard(runs: list[dict[str, Any]], closed: dict[str, set[int]]) -> list[d
 
 
 async def report_run_outcome(
-    repo: str, issue: int, kind: db.UsageKind, outcome: db.RunOutcome
+    repo: str,
+    issue: int,
+    kind: db.UsageKind,
+    outcome: db.RunOutcome,
+    model: str | None = None,
 ) -> dict[str, Any]:
     """Report a failure of the latest *kind* run on *issue* in *repo*.
 
     *outcome* is ``rework`` when review sent the work back, ``retry`` when the run failed
     and is being retried, and ``audit_finding`` when a later audit found a gap in it.
+    With *model*, it is refused unless that run was by *model*.
     """
     if issue < 1:
         raise ValueError(f"a run outcome must name an issue, got {issue}")
@@ -152,7 +157,7 @@ async def report_run_outcome(
         )
     user_id = _require_user_id()
     repo = await _resolve_repo(repo, require_registered=True)
-    return db.record_run_outcome(user_id, repo, issue, kind, outcome)
+    return db.record_run_outcome(user_id, repo, issue, kind, outcome, model)
 
 
 async def closed_issues(

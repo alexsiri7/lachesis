@@ -685,7 +685,8 @@ mcp.tool(
         "the work, `retry` when the run failed and is being retried — report it at the start "
         "of the retrying run, before that run reports usage — or `audit_finding` when a "
         "later audit found a gap in the work. Refused when no run of that kind has been "
-        "reported on the issue. Returns the stored outcome with the run's id and model."
+        "reported on the issue, or, with `model`, when its latest was by another model. "
+        "Returns the stored outcome with the run's id and model."
     ),
 )(scorecard_tools.report_run_outcome)
 
@@ -724,8 +725,10 @@ mcp.tool(
         "reserve until it is released for any work in the last 24 hours before the account "
         "resets. The candidates are `claude`, trusted for every kind and size by default, "
         "and each other model trusted for the kind at that size or larger; a model trusted "
-        "up to the size just below, or at no size of a kind it may trial when `size` is 1, "
-        "is a candidate on trial (`trial` true). With no `size`, trust for the kind at any "
+        "up to the size just below, or that may trial the kind when `size` is 5 or less, "
+        "is a candidate on trial (`trial` true), except for a review, and except while 4 of "
+        "its last 5 judged runs of the kind failed, the last within a week. With no `size`, the "
+        "stored size of `issue` in `repo` is used; without one either, trust for the kind at any "
         "size counts and nothing is trialled. No candidate but an Antigravity model is on "
         "trial once the sprint's trials have spent its trial share (read_sprint's "
         "`trial_budget_tokens`), and none is when "
@@ -748,7 +751,9 @@ mcp.tool(
         "of the kind, by name on a tie), and a trusted one runs sized work ahead "
         "of Claude and overflow; an emergency, or a run with no size, it takes only when no "
         "Claude account can (none with allowance the run may use, or all ahead of their "
-        "pace). `model` is then the agy model id. A registered "
+        "pace). An implementation run on Antigravity is still planned and reviewed by Claude: it "
+        "is routed there only while a Claude account can take its part, named in `account`, and "
+        "never on trial in an emergency. `model` is then the agy model id. A registered "
         "Antigravity model whose quota group read_fuel shows `paused` is not a candidate, "
         "and `antigravity_paused` lists it with its group and until when. Derived on every "
         "read."

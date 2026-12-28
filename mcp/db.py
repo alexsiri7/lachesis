@@ -1112,9 +1112,15 @@ RunOutcome = Literal["rework", "retry", "audit_finding"]
 
 
 def record_run_outcome(
-    user_id: str, repo_name: str, issue: int, kind: UsageKind, outcome: RunOutcome
+    user_id: str,
+    repo_name: str,
+    issue: int,
+    kind: UsageKind,
+    outcome: RunOutcome,
+    model: str | None = None,
 ) -> dict[str, Any]:
-    """Store *outcome* against the latest *kind* run on *issue* and its event."""
+    """Store *outcome* against the latest *kind* run on *issue* and its event, refusing when
+    *model* is given and that run was by another."""
     if kind not in get_args(UsageKind):
         raise ValueError(f"kind must be one of {', '.join(get_args(UsageKind))}, got {kind!r}")
     if outcome not in get_args(RunOutcome):
@@ -1131,6 +1137,7 @@ def record_run_outcome(
         ), stored AS (
             INSERT INTO lachesis_run_outcomes (run_id, outcome)
             SELECT id, :outcome FROM run
+            WHERE CAST(:model AS text) IS NULL OR model = :model
             RETURNING id, run_id, outcome, created_at
         )
         SELECT stored.id, stored.run_id, run.model, stored.outcome, stored.created_at
@@ -1143,12 +1150,14 @@ def record_run_outcome(
         "issue": issue,
         "kind": kind,
         "outcome": outcome,
+        "model": model,
     }
     with _engine().begin() as conn:
         row = conn.execute(sql, params).mappings().first()
         if row is None:
+            by = f" by {model} as the latest" if model is not None else ""
             raise ValueError(
-                f"no {kind} run on issue {issue} in {repo_name!r} to report {outcome} against"
+                f"no {kind} run{by} on issue {issue} in {repo_name!r} to report {outcome} against"
             )
         _insert_event(conn, user_id, repo_name, "run_outcome_reported", str(row["id"]))
     return {"repo_name": repo_name, "issue": issue, "kind": kind, **dict(row)}

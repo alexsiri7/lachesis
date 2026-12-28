@@ -409,7 +409,7 @@ async def test_report_run_outcome_stores_it_against_the_resolved_repository(
         result = await report_run_outcome("lachesis", 160, "implementation", "rework")
 
     assert result == stored
-    record.assert_called_once_with("test-uid", _REPO, 160, "implementation", "rework")
+    record.assert_called_once_with("test-uid", _REPO, 160, "implementation", "rework", None)
 
 
 @pytest.mark.parametrize(
