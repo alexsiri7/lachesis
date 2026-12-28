@@ -351,9 +351,9 @@ def test_a_review_is_never_a_trial() -> None:
 
 
 @pytest.mark.parametrize(
-    ("failures", "days_ago", "trial"), [(2, 0, True), (3, 0, False), (3, 8, True)]
+    ("failures", "days_ago", "trial"), [(3, 0, True), (4, 0, False), (4, 8, True)]
 )
-def test_trials_stop_for_a_week_after_three_failures_in_five(
+def test_trials_stop_for_a_week_after_four_failures_in_five(
     failures: int, days_ago: int, trial: bool
 ) -> None:
     """Scenario: A failing model stops being tried."""

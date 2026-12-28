@@ -125,10 +125,10 @@ Work done on trial SHALL be reviewed by a model trusted for review, never by one
 
 ### Requirement: Trials that keep failing stop
 
-A model SHALL NOT be tried on a kind of work while three of its last five judged runs of that kind failed, until a week has passed since the last of them.
+A model SHALL NOT be tried on a kind of work while four of its last five judged runs of that kind failed, until a week has passed since the last of them.
 
 #### Scenario: A failing model stops being tried
-- GIVEN a model whose last three implementation trials all failed
+- GIVEN a model whose last four implementation trials all failed
 - WHEN an implementation run it could otherwise trial is routed
 - THEN a trusted model runs it
 

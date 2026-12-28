@@ -255,7 +255,7 @@ async def test_a_review_is_never_a_trial(lachesis: Lachesis) -> None:
 async def test_a_failing_model_stops_being_tried(lachesis: Lachesis) -> None:
     factory = await Factory(lachesis).start()
     await factory.runs(SONNET, "triage", 1, 5, tokens=10)
-    await factory.runs(SONNET, "implementation", 3, 2, tokens=10, rework=2)
+    await factory.runs(SONNET, "implementation", 3, 3, tokens=10, rework=3)
     assert (await factory.route("implementation", 3))["model"] == SONNET
 
     await factory.runs(SONNET, "implementation", 3, 1, tokens=10, rework=1)

@@ -22,7 +22,8 @@ ANTIGRAVITY_PREFIX = f"{ANTIGRAVITY}/"
 # A new model may be tried at once on any size up to this, then one size above its trust.
 TRIAL_UP_TO = 5
 # Trials of a kind stop at this many failures in a model's last judged runs of it, for a week.
-_STOP_FAILURES, _STOP_WINDOW, _STOP_FOR = 3, 5, timedelta(days=7)
+# Three would often stop a good model: about a quarter of any model's runs end unmerged.
+_STOP_FAILURES, _STOP_WINDOW, _STOP_FOR = 4, 5, timedelta(days=7)
 # A review is the trusted check on other work, trials included, so it is never itself a trial.
 _NEVER_TRIALLED = ("review",)
 # Claude plans and reviews these runs whichever model writes them, so they need its fuel too.
@@ -141,7 +142,7 @@ def trials_stopped(
     kind: str,
     now: datetime,
 ) -> bool:
-    """Return whether *model* has failed too much at *kind* to be tried on it for now: 3 of
+    """Return whether *model* has failed too much at *kind* to be tried on it for now: 4 of
     its last 5 judged runs of the kind failed, the last of them within a week of *now*."""
     judged = [
         run

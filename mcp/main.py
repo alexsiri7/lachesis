@@ -726,7 +726,7 @@ mcp.tool(
         "resets. The candidates are `claude`, trusted for every kind and size by default, "
         "and each other model trusted for the kind at that size or larger; a model trusted "
         "up to the size just below, or that may trial the kind when `size` is 5 or less, "
-        "is a candidate on trial (`trial` true), except for a review, and except while 3 of "
+        "is a candidate on trial (`trial` true), except for a review, and except while 4 of "
         "its last 5 judged runs of the kind failed, the last within a week. With no `size`, the "
         "stored size of `issue` in `repo` is used; without one either, trust for the kind at any "
         "size counts and nothing is trialled. No candidate but an Antigravity model is on "
