@@ -17,6 +17,7 @@ from pytest_httpx import HTTPXMock
 
 from auth import current_db_user_id
 from backlog_rules import sprint_start
+from dashboard import DashboardRepo
 from settings import settings
 from spec_reference import SpecReference, append_reference
 from tools.requirements import (
@@ -5682,13 +5683,9 @@ async def test_get_dashboard_reads_repos_concurrently_and_lists_them_in_order(
     """Repos are read at the same time, so a dozen do not outlast the client's timeout."""
     import asyncio
 
-    from tools import requirements as req_tools
-
     second_started = asyncio.Event()
 
-    async def read(
-        read: req_tools._DashboardRepo, status: str | None, include_inactive: bool
-    ) -> None:
+    async def read(read: DashboardRepo, status: str | None, include_inactive: bool) -> None:
         if read.repo == "owner/first":
             # Read one after another, the second repo would never start.
             await asyncio.wait_for(second_started.wait(), timeout=2)
@@ -5717,11 +5714,7 @@ async def _dashboard_with_a_slow_repo(*, listed_before_hanging: bool) -> dict:
     """get_dashboard over owner/fast and owner/slow, whose read never finishes."""
     import asyncio
 
-    from tools import requirements as req_tools
-
-    async def read(
-        read: req_tools._DashboardRepo, status: str | None, include_inactive: bool
-    ) -> None:
+    async def read(read: DashboardRepo, status: str | None, include_inactive: bool) -> None:
         if read.repo == "owner/slow" and not listed_before_hanging:
             await asyncio.Event().wait()
         read.entry = {"repo": read.repo, "requirements": [], "spec_changes": []}
@@ -5748,15 +5741,12 @@ async def test_get_dashboard_frees_a_repos_slot_once_it_is_listed(
     set_db_user_id: None,
 ) -> None:
     """A repo still reading its spec changes never keeps another from being listed."""
-    from tools import requirements as req_tools
 
-    async def read(
-        read: req_tools._DashboardRepo, status: str | None, include_inactive: bool
-    ) -> None:
+    async def read(read: DashboardRepo, status: str | None, include_inactive: bool) -> None:
         read.entry = {"repo": read.repo, "requirements": [], "spec_changes": []}
 
     async def read_spec_changes(
-        read: req_tools._DashboardRepo,
+        read: DashboardRepo,
         repo_entry: dict,
         status: str | None,
         include_inactive: bool,
@@ -5824,9 +5814,7 @@ async def test_get_dashboard_lists_each_repo_once(set_db_user_id: None) -> None:
     """The audit history and the spec changes share one listing of a repository."""
     from tools import requirements as req_tools
 
-    async def read(
-        read: req_tools._DashboardRepo, status: str | None, include_inactive: bool
-    ) -> None:
+    async def read(read: DashboardRepo, status: str | None, include_inactive: bool) -> None:
         read.entry = {"repo": read.repo, "requirements": [], "spec_changes": []}
 
     async def audit_history(user_id: str) -> dict:
