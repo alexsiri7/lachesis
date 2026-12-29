@@ -13,9 +13,12 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import groups
+
+if TYPE_CHECKING:
+    import landing
 
 
 class WaitingOnAuthor(NamedTuple):
@@ -40,7 +43,7 @@ class DashboardRepo:
     faults: list[dict[str, Any]] = field(default_factory=list)
     incomplete: bool = False
     failure: dict[str, Any] | None = None
-    landing: list[Any] = field(default_factory=list)
+    landing: list[landing.Candidate] = field(default_factory=list)
     # Where the read is, for the log line when the deadline cuts it.
     phase: str = "waiting for a slot"
 

@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import dashboard
 from dashboard import DashboardRepo, WaitingOnAuthor, summarize
 from groups import Candidate
 
@@ -282,4 +281,3 @@ def test_summarize_merges_faults_spec_gaps_unlinked_and_grouping_threshold() -> 
     assert result["summary"]["unlinked_count"] == 1
     assert result["summary"]["stale_after_days"] == 5
     assert [entry["id"] for entry in result["groups"]["stalled"]] == ["001"]
-    assert dashboard.__name__ == "dashboard"

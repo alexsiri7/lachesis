@@ -856,8 +856,35 @@ class _RequirementCopy(NamedTuple):
     landing_candidate: landing.Candidate | None
 
 
-def _requirement_entries(copies: _Copies) -> Iterator[_RequirementCopy]:
-    """Turn authoritative file copies into deduplicated requirement entries."""
+class _DeduplicatedRequirement(NamedTuple):
+    """One deduplicated requirement file before entry construction."""
+
+    id: str
+    status: str
+    path: str
+    content: str
+    post: frontmatter.Post
+    pr_info: dict[str, Any] | None
+
+    def build(self) -> _RequirementCopy:
+        """Build the listing entry, linked issues, and optional landing candidate."""
+        numbers = linked_issue_numbers(self.post)
+        pr = _pr_field(self.pr_info)
+        entry = {
+            "id": self.id,
+            "title": self.post["title"],
+            "status": self.status,
+            "github_issue": self.post.get("github_issue"),
+            "pr": pr,
+            "warning": _entry_warning(pr, numbers),
+            **_inactive_fields(self.post),
+        }
+        candidate = landing.Candidate(self.path, self.content, entry) if pr is None else None
+        return _RequirementCopy(entry, numbers, candidate)
+
+
+def _requirement_entries(copies: _Copies) -> Iterator[_DeduplicatedRequirement]:
+    """Yield deduplicated requirement files so callers filter on status before building entries."""
     seen_ids: set[str] = set()
     for path, (content, pr_info) in copies.items():
         post = frontmatter.loads(content)
@@ -865,19 +892,8 @@ def _requirement_entries(copies: _Copies) -> Iterator[_RequirementCopy]:
         if pr_info is not None and req_id in seen_ids:
             continue
         seen_ids.add(req_id)
-        numbers = linked_issue_numbers(post)
-        pr = _pr_field(pr_info)
-        entry = {
-            "id": req_id,
-            "title": post["title"],
-            "status": canonical_status(post.get("status", "")),
-            "github_issue": post.get("github_issue"),
-            "pr": pr,
-            "warning": _entry_warning(pr, numbers),
-            **_inactive_fields(post),
-        }
-        candidate = landing.Candidate(path, content, entry) if pr is None else None
-        yield _RequirementCopy(entry, numbers, candidate)
+        req_status = canonical_status(post.get("status", ""))
+        yield _DeduplicatedRequirement(req_id, req_status, path, content, post, pr_info)
 
 
 async def list_requirements(repo: str, include_inactive: bool = False) -> list[dict[str, Any]]:
@@ -913,9 +929,10 @@ async def list_requirements(repo: str, include_inactive: bool = False) -> list[d
     results: list[dict[str, Any]] = []
     pending: _Pending = []
     landing_candidates: list[landing.Candidate] = []
-    for item in _requirement_entries(copies):
-        if not include_inactive and item.entry["status"] in INACTIVE_STATUSES:
+    for req in _requirement_entries(copies):
+        if not include_inactive and req.status in INACTIVE_STATUSES:
             continue
+        item = req.build()
         results.append(item.entry)
         pending.append((item.entry, item.numbers, item.entry["pr"] is not None))
         if item.landing_candidate is not None:
@@ -1981,13 +1998,13 @@ async def _read_dashboard_repo(
         repo_candidates: list[groups.Candidate] = []
         pending: _Pending = []
         landing_candidates: list[landing.Candidate] = []
-        for item in _requirement_entries(copies):
-            req_status = item.entry["status"]
-            read.status_counts[req_status] += 1
-            if status is not None and req_status != status:
+        for req in _requirement_entries(copies):
+            read.status_counts[req.status] += 1
+            if status is not None and req.status != status:
                 continue
+            item = req.build()
             repo_candidates.append(groups.Candidate(repo_name, item.entry, item.numbers))
-            if status is None and not include_inactive and req_status in INACTIVE_STATUSES:
+            if status is None and not include_inactive and req.status in INACTIVE_STATUSES:
                 continue
             requirements.append(item.entry)
             pending.append((item.entry, item.numbers, item.entry["pr"] is not None))

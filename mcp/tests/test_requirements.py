@@ -4975,6 +4975,23 @@ async def test_list_requirements_omits_cancelled_by_default(httpx_mock: HTTPXMoc
     assert await list_requirements("owner/repo") == []
 
 
+async def test_list_requirements_skips_untitled_inactive_requirement(
+    httpx_mock: HTTPXMock,
+) -> None:
+    """A filtered-out inactive requirement with no title does not break the active listing."""
+    untitled_cancelled = _CANCELLED_MD.replace('id: "001"', 'id: "002"').replace(
+        'title: "User authentication"\n', ""
+    )
+    httpx_mock.add_response(json=_TWO_FILES_RESP)
+    httpx_mock.add_response(json=_make_file_response(_SAMPLE_MD, "sha1"))
+    httpx_mock.add_response(json=_make_second_file_response(untitled_cancelled, "sha2"))
+    httpx_mock.add_response(json=[])  # list_lachesis_prs → no PRs
+
+    result = await list_requirements("owner/repo")
+
+    assert [r["id"] for r in result] == ["001"]
+
+
 async def test_list_requirements_includes_cancelled_on_request(httpx_mock: HTTPXMock) -> None:
     """include_inactive returns the cancelled requirement, carrying its reason."""
     httpx_mock.add_response(json=_LIST_RESP)
@@ -5042,6 +5059,52 @@ async def test_get_dashboard_status_filter_overrides_the_exclusion(
     requirements = result["repos"][0]["requirements"]
     assert [r["id"] for r in requirements] == ["002"]
     assert requirements[0]["reason"] == "Auth moved to the platform team"
+
+
+def _mock_untitled_done_dashboard(httpx_mock: HTTPXMock) -> None:
+    """One active planned requirement and one untitled done requirement in one repo."""
+    untitled_done = (
+        _SAMPLE_MD.replace('id: "001"', 'id: "002"')
+        .replace('title: "User authentication"\n', "")
+        .replace('status: "planned"', 'status: "done"')
+    )
+    httpx_mock.add_response(json=_TWO_FILES_RESP)
+    httpx_mock.add_response(json=_make_file_response(_SAMPLE_MD, "sha1"))
+    httpx_mock.add_response(json=_make_second_file_response(untitled_done, "sha2"))
+    httpx_mock.add_response(json=[])  # list_lachesis_prs → no PRs
+
+
+async def test_get_dashboard_status_filter_skips_untitled_requirement_and_counts_it(
+    httpx_mock: HTTPXMock, set_db_user_id: None
+) -> None:
+    """A requirement filtered out by status is counted even without a title, without failing."""
+    with patch(
+        "tools.requirements.db.list_repos",
+        return_value=[{"repo_name": "owner/repo"}],
+    ):
+        _mock_untitled_done_dashboard(httpx_mock)
+        result = await get_dashboard(status="planned")
+
+    assert [r["id"] for r in result["repos"][0]["requirements"]] == ["001"]
+    assert result["summary"]["failed_repos"] == []
+    assert result["summary"]["by_status"] == {"planned": 1, "done": 1}
+    assert result["summary"]["total"] == 2
+
+
+async def test_get_dashboard_unfiltered_counts_untitled_requirement_before_failing(
+    httpx_mock: HTTPXMock, set_db_user_id: None
+) -> None:
+    """An unfiltered dashboard still tallies an untitled file's status before failing the repo."""
+    with patch(
+        "tools.requirements.db.list_repos",
+        return_value=[{"repo_name": "owner/repo"}],
+    ):
+        _mock_untitled_done_dashboard(httpx_mock)
+        result = await get_dashboard()
+
+    assert result["summary"]["failed_repos"] == [{"repo": "owner/repo", "cause": "transient"}]
+    assert result["summary"]["by_status"] == {"planned": 1, "done": 1}
+    assert result["summary"]["total"] == 2
 
 
 # ---------------------------------------------------------------------------
