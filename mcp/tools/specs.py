@@ -13,6 +13,7 @@ import httpx
 
 import github
 import landing
+from backlog_rules import AUTHOR_REQUEST_LABEL
 from derive import (
     ActivityFailure,
     IssueFacts,
@@ -26,7 +27,6 @@ from spec_reference import SpecReference, append_reference, parse_reference
 
 from .requirements import (
     _MAX_WRITE_ATTEMPTS,
-    AUTHOR_REQUEST_LABEL,
     SPEC_GAP_LABEL,
     _open_pull_request,
     _resolve_repo,

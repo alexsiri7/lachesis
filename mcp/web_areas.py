@@ -19,13 +19,14 @@ import frontmatter
 
 import db
 import github
+from backlog_rules import IN_PROGRESS_LABEL, NEEDS_AUTHOR_LABEL
 from status import canonical_status
 from tools import fuel as fuel_tools
 from tools import milestones as milestone_tools
 from tools import questions as question_tools
 from tools import requirements as requirement_tools
 from tools.audits import audit_history
-from tools.requirements import _IN_PROGRESS_LABEL, _NEEDS_AUTHOR_LABEL, waiting_on_author
+from tools.requirements import waiting_on_author
 from tools.routing import ANTIGRAVITY_PREFIX, is_antigravity, is_claude
 from tools.scorecard import read_scorecard
 from tools.specs import read_spec_progress, spec_change_status, uses_specs
@@ -253,8 +254,8 @@ async def read_projects(repos: list[str]) -> list[dict[str, Any]]:
         labels = [label for issue in issues for label in issue["labels"]]
         project["counts"] = {
             "open": len(issues),
-            "in_progress": labels.count(_IN_PROGRESS_LABEL),
-            "waiting": labels.count(_NEEDS_AUTHOR_LABEL),
+            "in_progress": labels.count(IN_PROGRESS_LABEL),
+            "waiting": labels.count(NEEDS_AUTHOR_LABEL),
         }
     return projects
 

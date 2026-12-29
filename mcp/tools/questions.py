@@ -11,11 +11,14 @@ from typing import Any, Literal, get_args
 import db
 import github
 import notify
+from backlog_rules import NEEDS_AUTHOR_LABEL
 
 from .repos import _require_user_id, normalize_repo
-from .requirements import _NEEDS_AUTHOR_COLOR, _NEEDS_AUTHOR_LABEL, _resolve_repo
+from .requirements import _resolve_repo
 
 logger = logging.getLogger(__name__)
+
+NEEDS_AUTHOR_COLOR = "fbca04"
 
 # Only these kinds may settle by default: the others decide what a project should be.
 DEFAULTABLE_KINDS: tuple[db.QuestionKind, ...] = ("clarification", "improvement")
@@ -192,9 +195,9 @@ async def ask_question(
     await _tell_author(user_id, repo, question, kind, blocked, issue)
 
     if blocked:
-        await github.ensure_label(repo, _NEEDS_AUTHOR_LABEL, _NEEDS_AUTHOR_COLOR)
+        await github.ensure_label(repo, NEEDS_AUTHOR_LABEL, NEEDS_AUTHOR_COLOR)
         for number in blocked:
-            await github.add_labels(repo, number, [_NEEDS_AUTHOR_LABEL])
+            await github.add_labels(repo, number, [NEEDS_AUTHOR_LABEL])
     return {"id": row["id"], "comments": comments}
 
 
@@ -271,7 +274,7 @@ async def answer_question(
     answered = db.answer_question(user_id, repo, id, answer, answerer, outcome)
 
     for number in answered["released"]:
-        await github.remove_label(repo, number, _NEEDS_AUTHOR_LABEL)
+        await github.remove_label(repo, number, NEEDS_AUTHOR_LABEL)
     return {
         "id": id,
         "outcome": outcome,
@@ -312,7 +315,7 @@ async def settle_expired_defaults(user_id: str) -> list[dict[str, Any]]:
                 user_id, repo, question["id"], default, DEFAULT_ANSWERER, db.DEFAULTED
             )
             for number in answered["released"]:
-                await github.remove_label(repo, number, _NEEDS_AUTHOR_LABEL)
+                await github.remove_label(repo, number, NEEDS_AUTHOR_LABEL)
         except Exception:
             logger.warning(
                 "settle_expired_defaults: question %s in %s did not settle",
@@ -421,7 +424,7 @@ async def settle_closed_questions(user_id: str) -> list[dict[str, Any]]:
                 user_id, repo, question["id"], note, CLOSED_ANSWERER, "none"
             )
             for number in answered["released"]:
-                await github.remove_label(repo, number, _NEEDS_AUTHOR_LABEL)
+                await github.remove_label(repo, number, NEEDS_AUTHOR_LABEL)
         except Exception:
             logger.warning(
                 "settle_closed_questions: question %s in %s was not checked",
@@ -514,7 +517,7 @@ async def take_answers_from_issues(user_id: str) -> list[dict[str, Any]]:
                 user_id, repo, question["id"], first["body"].strip(), "author", "none"
             )
             for number in recorded["released"]:
-                await github.remove_label(repo, number, _NEEDS_AUTHOR_LABEL)
+                await github.remove_label(repo, number, NEEDS_AUTHOR_LABEL)
         except Exception:
             logger.warning(
                 "take_answers_from_issues: question %s in %s was not checked",
@@ -620,7 +623,7 @@ async def answer_author(repo: str, number: int, answer: str) -> dict[str, Any]:
     issue = await github.get_issue(repo, number)
     if issue is None:
         raise FileNotFoundError(f"Issue #{number} not found in {repo!r}")
-    if _NEEDS_AUTHOR_LABEL not in issue["labels"]:
+    if NEEDS_AUTHOR_LABEL not in issue["labels"]:
         raise ValueError(f"Issue #{number} in {repo!r} is not waiting on the author")
     open_ids = db.open_questions_blocking(user_id, repo, number)
     if len(open_ids) > 1:
@@ -641,14 +644,14 @@ async def _answer_unrecorded(repo: str, number: int, answer: str) -> dict[str, A
     is put back before the failure is raised. If putting it back fails too, a
     ``RuntimeError`` names both failures.
     """
-    await github.remove_label(repo, number, _NEEDS_AUTHOR_LABEL)
+    await github.remove_label(repo, number, NEEDS_AUTHOR_LABEL)
     try:
         url = await github.create_issue_comment(repo, number, answer, automated=False)
         if url is None:
             raise FileNotFoundError(f"Issue #{number} not found in {repo!r}")
     except Exception as failure:
         try:
-            await github.add_labels(repo, number, [_NEEDS_AUTHOR_LABEL])
+            await github.add_labels(repo, number, [NEEDS_AUTHOR_LABEL])
         except Exception as restore_failure:
             raise RuntimeError(
                 f"Answer to #{number} in {repo!r} failed ({failure!r}) and putting the "

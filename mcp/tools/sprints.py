@@ -12,6 +12,7 @@ from typing import Any
 import db
 import github
 import notify
+from backlog_rules import NEEDS_AUTHOR_LABEL, SPRINT, sprint_start
 from settings import settings
 
 from . import routing
@@ -21,7 +22,7 @@ from .experiments import experiment_view
 from .fuel import RESERVE_PERCENT, accounts_status, fuel_status, read
 from .milestones import review_history
 from .repos import _require_user_id, normalize_repo
-from .requirements import _NEEDS_AUTHOR_LABEL, _SPRINT, _backlog_order, _sprint_start
+from .requirements import _backlog_order
 from .scorecard import closed_issues
 
 logger = logging.getLogger(__name__)
@@ -52,7 +53,7 @@ def sprint_budget(
     if row is None:
         return None
     fuel = fuel_status(row, now)
-    start = _sprint_start(row["weekly_resets_at"], now)
+    start = sprint_start(row["weekly_resets_at"], now)
     current = fuel["current"]
     released = fuel["allowance"]["reserve_released"]
     outside_reserve = 100 - (0 if released else RESERVE_PERCENT)
@@ -93,7 +94,7 @@ def sprint_budget(
     spent = allowance_spent + overflow_spent
     return {
         "start": start,
-        "end": start + _SPRINT,
+        "end": start + SPRINT,
         "budget_tokens": budget,
         "spent_tokens": spent,
         "left_tokens": max(0, budget - spent),
@@ -188,7 +189,7 @@ def plan_sprint(
     planned: list[dict[str, Any]] = []
     not_planned = 0
     for entry in entries:
-        if _NEEDS_AUTHOR_LABEL in entry["labels"]:
+        if NEEDS_AUTHOR_LABEL in entry["labels"]:
             continue
         size = sizes.get((entry["repo"], entry["number"]))
         if size == db.TOO_BIG:
@@ -555,8 +556,8 @@ def ended_sprint(row: dict[str, Any] | None, now: datetime) -> tuple[datetime, d
     """
     if row is None:
         return None
-    start = _sprint_start(row["weekly_resets_at"], now) - _SPRINT
-    return start, start + _SPRINT
+    start = sprint_start(row["weekly_resets_at"], now) - SPRINT
+    return start, start + SPRINT
 
 
 def _tokens(run: dict[str, Any]) -> int:
