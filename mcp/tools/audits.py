@@ -12,16 +12,14 @@ import httpx
 
 import db
 import github
+from backlog_rules import NEEDS_AUTHOR_LABEL, SECURITY_LABEL
 from spec_reference import SpecReference, append_reference
 
 from .estimates import estimate_audit
-from .questions import _tell_author
+from .questions import NEEDS_AUTHOR_COLOR, _tell_author
 from .repos import _require_user_id, normalize_repo
 from .requirements import (
-    _NEEDS_AUTHOR_COLOR,
-    _NEEDS_AUTHOR_LABEL,
     _SPEC_GAP_COLOR,
-    SECURITY_LABEL,
     SPEC_GAP_LABEL,
     _resolve_repo,
 )
@@ -528,8 +526,8 @@ async def file_audit_finding(
     if question:
         # The issue itself carries the question, so it never waits without one.
         text += f"\n\n**Question for the author:** {question}"
-        labels.append(_NEEDS_AUTHOR_LABEL)
-        await _label(repo, _NEEDS_AUTHOR_LABEL, _NEEDS_AUTHOR_COLOR)
+        labels.append(NEEDS_AUTHOR_LABEL)
+        await _label(repo, NEEDS_AUTHOR_LABEL, NEEDS_AUTHOR_COLOR)
     issue = await github.create_issue(
         repo,
         title.strip(),

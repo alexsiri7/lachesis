@@ -12,6 +12,7 @@ import httpx
 import db
 import github
 import notify
+from backlog_rules import is_started
 from derive import landed
 from spec_reference import SpecReference
 
@@ -44,10 +45,6 @@ class Derivation(NamedTuple):
     conclusive: bool
     last_merge: str | None
     deployment: github.DeploymentVerdict | None
-
-
-def _is_started(milestone: dict[str, Any]) -> bool:
-    return milestone["started_at"] is not None and milestone["dropped_at"] is None
 
 
 def _closed_out(entry: dict[str, Any]) -> bool:
@@ -178,7 +175,7 @@ async def _view(
         "dropped_at": milestone["dropped_at"],
         "spec_changes": list(milestone["spec_changes"]),
     }
-    if not _is_started(milestone):
+    if not is_started(milestone):
         return view
     derivation = await derive_milestone_state(repo, view["spec_changes"], entries)
     view.update(
@@ -218,7 +215,7 @@ def _require_milestone(user_id: str, repo: str, milestone: int) -> dict[str, Any
 
 
 def _require_started(milestone: dict[str, Any]) -> None:
-    if not _is_started(milestone):
+    if not is_started(milestone):
         state = "dropped" if milestone["dropped_at"] is not None else "planned"
         raise ValueError(
             f"Milestone {milestone['id']} is {state}; only a started milestone is reviewed"
@@ -236,7 +233,7 @@ def _check_spec_change(repo: str, spec_change: int, entries: Entries) -> None:
 async def _refuse_if_done(
     user_id: str, repo: str, milestone: dict[str, Any], entries: Entries, action: str
 ) -> None:
-    if not _is_started(milestone):
+    if not is_started(milestone):
         return
     if (await _view(user_id, repo, milestone, entries))["state"] == "done":
         raise ValueError(f"Milestone {milestone['id']} is done; {action}")
@@ -282,7 +279,7 @@ async def drop_milestone(repo: str, milestone: int) -> dict[str, Any]:
     user_id = _require_user_id()
     repo = await _resolve_repo(repo, require_registered=True)
     row = _require_milestone(user_id, repo, milestone)
-    entries = await _entries(repo) if _is_started(row) else {}
+    entries = await _entries(repo) if is_started(row) else {}
     await _refuse_if_done(user_id, repo, row, entries, "it cannot be dropped")
     return await _view(user_id, repo, db.drop_milestone(user_id, repo, milestone), {})
 
@@ -314,7 +311,7 @@ async def remove_milestone_spec_change(
     user_id = _require_user_id()
     repo = await _resolve_repo(repo, require_registered=True)
     row = _require_milestone(user_id, repo, milestone)
-    entries = await _entries(repo) if _is_started(row) else {}
+    entries = await _entries(repo) if is_started(row) else {}
     await _refuse_if_done(user_id, repo, row, entries, "its spec changes are fixed")
     row = db.remove_milestone_spec_change(user_id, repo, milestone, spec_change)
     return await _view(user_id, repo, row, entries)
@@ -325,7 +322,7 @@ async def get_milestone(repo: str, milestone: int) -> dict[str, Any]:
     user_id = _require_user_id()
     repo = await _resolve_repo(repo, require_registered=True)
     row = _require_milestone(user_id, repo, milestone)
-    entries = await _entries(repo) if _is_started(row) else {}
+    entries = await _entries(repo) if is_started(row) else {}
     return await _view(user_id, repo, row, entries)
 
 
@@ -334,7 +331,7 @@ async def list_milestones(repo: str) -> list[dict[str, Any]]:
     user_id = _require_user_id()
     repo = await _resolve_repo(repo, require_registered=True)
     rows = db.list_milestones(user_id, repo)
-    entries = await _entries(repo) if any(_is_started(row) for row in rows) else {}
+    entries = await _entries(repo) if any(is_started(row) for row in rows) else {}
     return [await _view(user_id, repo, row, entries) for row in rows]
 
 

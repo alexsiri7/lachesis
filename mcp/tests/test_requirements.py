@@ -16,12 +16,12 @@ import pytest
 from pytest_httpx import HTTPXMock
 
 from auth import current_db_user_id
+from backlog_rules import sprint_start
 from settings import settings
 from spec_reference import SpecReference, append_reference
 from tools.requirements import (
     _MAX_WRITE_ATTEMPTS,
     _merge_setup_faults,
-    _sprint_start,
     add_dependency,
     create_github_issues,
     create_requirement,
@@ -3740,9 +3740,9 @@ def test_sprint_start_is_the_latest_reset_whichever_reset_is_reported() -> None:
     now = datetime(2026, 10, 4, 12, tzinfo=UTC)
     start = datetime(2026, 9, 29, 9, tzinfo=UTC)
 
-    assert _sprint_start(datetime(2026, 10, 6, 9, tzinfo=UTC), now) == start
-    assert _sprint_start(datetime(2026, 9, 22, 9, tzinfo=UTC), now) == start
-    assert _sprint_start(start, start) == start
+    assert sprint_start(datetime(2026, 10, 6, 9, tzinfo=UTC), now) == start
+    assert sprint_start(datetime(2026, 9, 22, 9, tzinfo=UTC), now) == start
+    assert sprint_start(start, start) == start
 
 
 def _days_ago(days: int) -> datetime:

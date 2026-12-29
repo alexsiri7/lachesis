@@ -4,22 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from typing import Any, NamedTuple
 
 import frontmatter
 import httpx
 import yaml
 
+import backlog_rules
 import db
 import github
 import groups
 import landing
 from auth import current_db_user_id
+from backlog_rules import IN_PROGRESS_LABEL, NEEDS_AUTHOR_LABEL, SECURITY_LABEL
 from derive import ActivityFailure, IssueFacts, derive, linked_issue_numbers
 from settings import settings
 from spec_reference import SpecReference, append_reference, parse_reference
@@ -1418,22 +1419,6 @@ async def _acceptance_tests_issues(repo: str, spec_changes: set[int]) -> dict[in
 # ---------------------------------------------------------------------------
 
 
-SECURITY_LABEL = "security"
-_IN_PROGRESS_LABEL = "archon:in-progress"
-_NEEDS_AUTHOR_LABEL = "needs-author"
-_NEEDS_AUTHOR_COLOR = "fbca04"
-
-_TIERS = ("interrupt", "security", "focus", "author_request", "milestone", "other")
-_INTERRUPT, _SECURITY, _FOCUS, _AUTHOR_REQUEST, _MILESTONE, _OTHER = range(len(_TIERS))
-_SPRINT = timedelta(days=7)
-_SPRINTS_TO_AGE = 2
-AUTHOR_REQUEST_LABEL = "author-request"
-# Work on a spec change the author asked for keeps its tier this long after the merge.
-_AUTHOR_REQUEST_SPRINTS = 2
-# Sorts after every active milestone, so issues outside the milestone tier, or aged
-# into it, fall back to age alone.
-_NO_MILESTONE = (math.inf, math.inf, math.inf)
-
 _PUBLIC_BACKLOG_KEYS = ("number", "title", "position", "tier", "aged", "interrupt", "blocked")
 
 
@@ -1447,41 +1432,16 @@ def _public_backlog(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [
         {
             **{key: item[key] for key in _PUBLIC_BACKLOG_KEYS},
-            "in_progress": _IN_PROGRESS_LABEL in item["labels"],
-            "waiting_on_author": _NEEDS_AUTHOR_LABEL in item["labels"],
+            "in_progress": IN_PROGRESS_LABEL in item["labels"],
+            "waiting_on_author": NEEDS_AUTHOR_LABEL in item["labels"],
         }
         for item in items
     ]
 
 
-def _sprint_start(resets_at: datetime, now: datetime) -> datetime:
-    """Return when the sprint holding *now* started: sprints start at each weekly reset.
-
-    *resets_at* is any one reset, past or future.
-    """
-    return resets_at + ((now - resets_at) // _SPRINT) * _SPRINT
-
-
-def _has_open_blocker(blockers: list[dict[str, Any]]) -> bool:
-    return any(blocker["state"] != "closed" for blocker in blockers)
-
-
 async def _list_blockers(repo: str, numbers: list[int]) -> dict[int, list[dict[str, Any]]]:
     listings = await asyncio.gather(*(github.list_blockers(repo, number) for number in numbers))
     return {number: listing or [] for number, listing in zip(numbers, listings, strict=True)}
-
-
-def _unblocked_since(blockers: list[dict[str, Any]], since: datetime) -> datetime | None:
-    """Return when the issue *blockers* block last became unblocked, no earlier than *since*.
-
-    ``None`` when a blocker is still open.
-    """
-    if _has_open_blocker(blockers):
-        return None
-    closed = [
-        datetime.fromisoformat(b["closed_at"]) for b in blockers if b["closed_at"] is not None
-    ]
-    return max([since, *closed])
 
 
 async def _recent_author_requests(repo: str, spec_changes: set[int], now: datetime) -> set[int]:
@@ -1498,10 +1458,7 @@ async def _recent_author_requests(repo: str, spec_changes: set[int], now: dateti
         except httpx.HTTPError:
             logger.warning("backlog: could not read spec change %s#%s", repo, number)
             return False
-        if pull is None or not pull["merged_at"] or AUTHOR_REQUEST_LABEL not in pull["labels"]:
-            return False
-        merged_at = datetime.fromisoformat(pull["merged_at"])
-        return now - merged_at < _AUTHOR_REQUEST_SPRINTS * _SPRINT
+        return pull is not None and backlog_rules.is_recent_author_request(pull, now)
 
     numbers = sorted(spec_changes)
     recent = await asyncio.gather(*(asked_and_recent(number) for number in numbers))
@@ -1524,117 +1481,51 @@ def _backlog_records(
 async def _backlog_order(
     repo: str, user_id: str, now: datetime, *, blocked: bool = False
 ) -> list[dict[str, Any]]:
-    """Return the repo's open issues in computed backlog order.
-
-    Tiers, highest first: interrupt; security (labelled ``security``); the author's focus,
-    on the repo or on the milestone holding the issue's spec change; work on a spec change
-    the author asked for (labelled ``author-request``), for two sprints after it merges;
-    work on an active milestone, the one with fewest open issues first; everything else.
-    Older issues come first within a tier. An issue that has waited, unblocked and not
-    in progress, for two whole sprints moves up one tier — interrupt and security work never
-    age. Sprints start at each weekly allowance reset, so with no fuel reported nothing
-    ages.
+    """Return the repo's open issues in computed backlog order (see :mod:`backlog_rules`).
 
     A row exists only to interrupt an issue. Closed issues drop out here; their rows
     stay, so the flag survives a close and reopen. Each entry's ``position`` is its
     index in this order. With *blocked*, each entry also says whether an open dependency
     blocks it, at the cost of reading every issue's blockers.
     """
-    # milestones imports this module, so it cannot be imported at the top.
-    from .milestones import _is_started
-
     open_issues, (rows, milestones, focuses, fuel) = await asyncio.gather(
         github.list_open_issues(repo), asyncio.to_thread(_backlog_records, user_id, repo)
     )
-
-    repo_focused = any(focus["milestone_id"] is None for focus in focuses)
-    focused_ids = {focus["milestone_id"] for focus in focuses}
+    focus = backlog_rules.focus_of(focuses)
     milestone_of = {change: m for m in milestones for change in m["spec_changes"]}
-
-    references = {issue["number"]: parse_reference(issue["body"]) for issue in open_issues}
-    # Only work that could land in a tier below focus needs its spec change read.
-    candidates = {
-        reference.spec_change
+    interrupts = {number for number, row in rows.items() if row["interrupt"]}
+    spec_changes = {
+        issue["number"]: reference.spec_change
+        if (reference := parse_reference(issue["body"])) is not None
+        else None
         for issue in open_issues
-        if (reference := references[issue["number"]]) is not None
-        and reference.spec_change is not None
-        and not repo_focused
-        and SECURITY_LABEL not in issue["labels"]
     }
-    asked = await _recent_author_requests(repo, candidates, now) if candidates else set()
-    blockers = (
-        await _list_blockers(repo, [issue["number"] for issue in open_issues]) if blocked else {}
+    asked = await _recent_author_requests(
+        repo, backlog_rules.author_request_candidates(open_issues, spec_changes, focus), now
     )
 
-    items: list[dict[str, Any]] = []
-    for issue in open_issues:
-        number = issue["number"]
-        row = rows.get(number)
-        reference = references[number]
-        milestone = milestone_of.get(reference.spec_change) if reference else None
-        created_at = datetime.fromisoformat(issue["created_at"])
-        if row is not None and row["interrupt"]:
-            tier = _INTERRUPT
-        elif SECURITY_LABEL in issue["labels"]:
-            tier = _SECURITY
-        elif repo_focused or (milestone is not None and milestone["id"] in focused_ids):
-            tier = _FOCUS
-        elif reference is not None and reference.spec_change in asked:
-            tier = _AUTHOR_REQUEST
-        elif milestone is not None and _is_started(milestone):
-            tier = _MILESTONE
-        else:
-            tier = _OTHER
-        items.append(
-            {
-                "number": number,
-                "title": issue["title"],
-                "labels": issue["labels"],
-                "created_at": created_at,
-                "milestone": milestone,
-                "tier_rank": tier,
-                "aged": False,
-                "interrupt": bool(row["interrupt"]) if row is not None else False,
-            }
+    tiered = [
+        backlog_rules.assign_tier(
+            issue,
+            interrupt=issue["number"] in interrupts,
+            milestone=milestone_of.get(spec_changes[issue["number"]]),
+            focus=focus,
+            author_request=spec_changes[issue["number"]] in asked,
         )
-        if blocked:
-            items[-1]["blocked"] = _has_open_blocker(blockers[number])
-
-    if fuel is not None:
-        threshold = _sprint_start(fuel["weekly_resets_at"], now) - _SPRINTS_TO_AGE * _SPRINT
-        waiting = [
-            item
-            for item in items
-            if item["tier_rank"] > _SECURITY
-            and _IN_PROGRESS_LABEL not in item["labels"]
-            and _NEEDS_AUTHOR_LABEL not in item["labels"]
-            and item["created_at"] <= threshold
-        ]
-        unread = [item["number"] for item in waiting if item["number"] not in blockers]
-        blockers.update(await _list_blockers(repo, unread))
-        for item in waiting:
-            since = _unblocked_since(blockers[item["number"]], item["created_at"])
-            if since is not None and since <= threshold:
-                item["tier_rank"] -= 1
-                item["aged"] = True
-
-    open_in_milestone = Counter(item["milestone"]["id"] for item in items if item["milestone"])
-    for item in items:
-        milestone = item.pop("milestone")
-        milestone_key = _NO_MILESTONE
-        if item["tier_rank"] == _MILESTONE and not item["aged"]:
-            milestone_key = (
-                float(open_in_milestone[milestone["id"]]),
-                milestone["started_at"].timestamp(),
-                float(milestone["id"]),
-            )
-        item["sort_key"] = (item["tier_rank"], milestone_key, item["created_at"], item["number"])
-        item["tier"] = _TIERS[item.pop("tier_rank")]
-
-    items.sort(key=lambda item: item["sort_key"])
-    for position, item in enumerate(items):
-        item["position"] = position
-    return items
+        for issue in open_issues
+    ]
+    threshold = backlog_rules.ageing_threshold(fuel["weekly_resets_at"] if fuel else None, now)
+    blockers = await _list_blockers(
+        repo,
+        [issue["number"] for issue in open_issues]
+        if blocked
+        else backlog_rules.ageing_candidates(tiered, threshold),
+    )
+    order = backlog_rules.rank(backlog_rules.apply_ageing(tiered, blockers, threshold))
+    if blocked:
+        for item in order:
+            item["blocked"] = backlog_rules.has_open_blocker(blockers[item["number"]])
+    return order
 
 
 async def get_backlog(repo: str) -> list[dict[str, Any]]:
@@ -1732,10 +1623,10 @@ async def _scan_repo(
         # is held: a blocked interrupt has to be reported, never silently passed over.
         if candidate is not None and not item["interrupt"]:
             break
-        if _IN_PROGRESS_LABEL in item["labels"]:
+        if IN_PROGRESS_LABEL in item["labels"]:
             saw_claimed = True
             continue
-        if _NEEDS_AUTHOR_LABEL in item["labels"]:
+        if NEEDS_AUTHOR_LABEL in item["labels"]:
             saw_waiting = True
             continue
         if budget is not None and SECURITY_LABEL not in item["labels"]:
@@ -1823,12 +1714,12 @@ def _why_nothing(
     elif any(scan.saw_waiting for scan in scans):
         reason = "all_waiting"
         explanation = (
-            f"Every unblocked issue not already in progress carries {_NEEDS_AUTHOR_LABEL} "
+            f"Every unblocked issue not already in progress carries {NEEDS_AUTHOR_LABEL} "
             "— answer_author on one makes it eligible again."
         )
     elif any(scan.saw_claimed for scan in scans):
         reason = "all_in_progress"
-        explanation = f"Every unblocked issue already carries {_IN_PROGRESS_LABEL}."
+        explanation = f"Every unblocked issue already carries {IN_PROGRESS_LABEL}."
     elif not registered:
         reason = "empty"
         explanation = "No repos are registered with Lachesis, so there is no backlog to read."
@@ -2030,7 +1921,7 @@ async def waiting_on_author(repos: list[str], deadline: float | None = None) -> 
     async def search(repo_name: str) -> list[dict[str, Any]] | None:
         try:
             async with asyncio.timeout_at(deadline):
-                return await github.list_waiting_issues(repo_name, _NEEDS_AUTHOR_LABEL)
+                return await github.list_waiting_issues(repo_name, NEEDS_AUTHOR_LABEL)
         except Exception as exc:
             logger.warning("waiting_on_author: could not search %s error=%r", repo_name, exc)
             return None
