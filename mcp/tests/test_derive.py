@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import inspect
+import subprocess
+import sys
 from itertools import product
+from pathlib import Path
 
 import frontmatter
 import pytest
@@ -11,11 +15,18 @@ from derive import (
     ActivityFailure,
     BlockerFacts,
     CheckFacts,
+    CommentFacts,
     IssueFacts,
     PullFacts,
+    combine_landing_evidence,
     derive,
+    evidence_pull_numbers,
+    is_trusted_association,
+    issue_from_pull,
+    issues_needing_evidence,
     landed,
     linked_issue_numbers,
+    named_pulls,
 )
 
 _BULLETS_MD = """\
@@ -571,3 +582,145 @@ def test_derive_reports_a_shared_blocker_once() -> None:
     result = derive("in-progress", [1, 2], facts, on_pr_branch=False)
 
     assert result["blocked_by"] == [blocker]
+
+
+# ---------------------------------------------------------------------------
+# landing evidence rules (plain data, no HTTP)
+# ---------------------------------------------------------------------------
+
+
+def test_landing_evidence_rules_are_synchronous_and_import_no_io_modules() -> None:
+    for fn in (
+        is_trusted_association,
+        named_pulls,
+        issues_needing_evidence,
+        issue_from_pull,
+        evidence_pull_numbers,
+        combine_landing_evidence,
+    ):
+        assert not inspect.iscoroutinefunction(fn)
+    mcp_dir = Path(__file__).resolve().parent.parent
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, derive; "
+            "bad = sorted({'db', 'github', 'httpx'} & set(sys.modules)); "
+            "assert not bad, bad",
+        ],
+        cwd=mcp_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+
+@pytest.mark.parametrize(
+    ("association", "expected"),
+    [
+        ("OWNER", True),
+        ("MEMBER", True),
+        ("COLLABORATOR", True),
+        ("CONTRIBUTOR", False),
+        ("FIRST_TIME_CONTRIBUTOR", False),
+        ("NONE", False),
+        (None, False),
+    ],
+)
+def test_trusted_association_requires_write_access(association: str | None, expected: bool) -> None:
+    assert is_trusted_association(association) is expected
+
+
+def test_named_pulls_ignores_untrusted_comments_self_mentions_and_cross_repo_refs() -> None:
+    comments: list[CommentFacts] = [
+        {"author_association": "NONE", "body": "Fixed in #500"},
+        {"author_association": "CONTRIBUTOR", "body": "Try #501"},
+        {"author_association": "OWNER", "body": "See #42, other/repo#99, merged #384 and #100"},
+        {"author_association": "MEMBER", "body": "Duplicate #384"},
+    ]
+
+    assert named_pulls(42, comments) == [100, 384]
+
+
+def test_issues_needing_evidence_picks_only_closed_unlanded_issues() -> None:
+    facts = _facts(
+        _issue(1, state="OPEN"),
+        _issue(2, state="CLOSED", closed_by_commit=True),
+        _issue(3, state="CLOSED", pulls=[_pull(30, state="MERGED", merged=True)]),
+        _issue(4, state="CLOSED"),
+    )
+
+    assert issues_needing_evidence(facts) == [4]
+
+
+def test_evidence_pull_numbers_excludes_numbers_already_in_facts() -> None:
+    facts = _facts(_issue(42, state="CLOSED"), _issue(100, state="OPEN"))
+    assert evidence_pull_numbers([21, 100], {42: [100, 384]}, facts) == [21, 384]
+
+
+def test_combine_landing_evidence_ignores_untrusted_comment_and_unmerged_named_pull() -> None:
+    facts = _facts(_issue(42, state="CLOSED"))
+    comments: dict[int, list[CommentFacts]] = {
+        42: [
+            {"author_association": "NONE", "body": "Fixed in #384"},
+            {"author_association": "COLLABORATOR", "body": "**PR**: #1008"},
+        ]
+    }
+    named = {n: named_pulls(n, c) for n, c in comments.items()}
+    pulls = {
+        384: _pull(384, state="MERGED", merged=True),
+        1008: _pull(1008, state="CLOSED", merged=False),
+    }
+
+    resolved = combine_landing_evidence(facts, absent=[], named=named, pulls=pulls)
+
+    assert resolved[42]["pulls"] == []
+    assert not landed(resolved[42])
+
+
+def test_combine_landing_evidence_attaches_merged_named_pull_and_pr_stand_in() -> None:
+    facts = _facts(_issue(42, state="CLOSED"))
+    comments: dict[int, list[CommentFacts]] = {
+        42: [{"author_association": "OWNER", "body": "Delivered in #384"}]
+    }
+    named = {n: named_pulls(n, c) for n, c in comments.items()}
+    pulls = {
+        21: _pull(21, state="MERGED", merged=True, merged_at="2026-08-30T10:00:00Z"),
+        384: _pull(384, state="MERGED", merged=True, merge_commit="sha384"),
+    }
+
+    resolved = combine_landing_evidence(facts, absent=[21], named=named, pulls=pulls)
+
+    assert [pull["number"] for pull in resolved[42]["pulls"]] == [384]
+    assert resolved[21]["state"] == "CLOSED"
+    assert landed(resolved[21])
+
+
+def test_combine_landing_evidence_leaves_out_issue_with_unread_comments_or_unread_pulls() -> None:
+    facts = _facts(
+        _issue(1, state="CLOSED"),
+        _issue(2, state="CLOSED"),
+        _issue(3, state="CLOSED"),
+        _issue(4, state="CLOSED"),
+    )
+    comments: dict[int, list[CommentFacts]] = {
+        2: [{"author_association": "OWNER", "body": "Done in #999"}],
+        3: [{"author_association": "OWNER", "body": "Done in #384 and #999"}],
+        4: [{"author_association": "NONE", "body": "Done in #384"}],
+    }
+    named = {n: named_pulls(n, c) for n, c in comments.items()}
+    pulls = {384: _pull(384, state="MERGED", merged=True)}
+
+    resolved = combine_landing_evidence(
+        facts,
+        absent=[],
+        named=named,
+        pulls=pulls,
+        unread_pulls={999},
+    )
+
+    assert 1 not in resolved
+    assert 2 not in resolved
+    assert [pull["number"] for pull in resolved[3]["pulls"]] == [384]
+    assert 4 in resolved and resolved[4]["pulls"] == []

@@ -10,6 +10,8 @@ is the only one there is.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from typing import Literal, TypedDict
 
 import frontmatter
@@ -39,6 +41,16 @@ FAILING_CONCLUSIONS: frozenset[str] = frozenset(
 
 _ISSUES_SECTION = re.compile(r"^## Issues\b[^\n]*\n(?:(?!^## )[^\n]*\n?)*", re.MULTILINE)
 _ISSUE_BULLET = re.compile(r"^\s*[-*]\s*#(\d+)\b")
+
+TRUSTED_ASSOCIATIONS: frozenset[str] = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+_PULL_MENTION = re.compile(r"(?<![\w/])#(\d+)\b")
+
+
+class CommentFacts(TypedDict):
+    """One issue comment reduced to its author's repository relationship and body."""
+
+    author_association: str | None
+    body: str
 
 
 class CheckFacts(TypedDict):
@@ -135,6 +147,101 @@ def landed(issue: IssueFacts) -> bool:
     only evidence the work landed.
     """
     return issue["closed_by_commit"] or any(pull["merged"] for pull in issue["pulls"])
+
+
+def is_trusted_association(author_association: str | None) -> bool:
+    """Whether *author_association* carries write access to the repository.
+
+    Only people with write access are trusted to name a pull request in a
+    comment: they could close the issue or mark its requirement done by hand
+    anyway, whereas anyone can comment.
+    """
+    return author_association in TRUSTED_ASSOCIATIONS
+
+
+def named_pulls(issue_number: int, comments: Sequence[CommentFacts]) -> list[int]:
+    """Return the numbers an issue's trusted comments name, other than *issue_number*."""
+    named = {
+        int(match)
+        for comment in comments
+        if is_trusted_association(comment["author_association"])
+        for match in _PULL_MENTION.findall(comment["body"])
+    }
+    named.discard(issue_number)
+    return sorted(named)
+
+
+def issues_needing_evidence(facts: Mapping[int, IssueFacts]) -> list[int]:
+    """Return closed issues in *facts* with no linked merged pull request or closing commit."""
+    return [
+        number
+        for number, issue in facts.items()
+        if issue["state"] == "CLOSED" and not landed(issue)
+    ]
+
+
+def issue_from_pull(pull: PullFacts) -> IssueFacts:
+    """Stand *pull* in for an issue: a requirement that recorded a pull request's
+    number in place of an issue's is tracking that pull request.
+    """
+    return {
+        "number": pull["number"],
+        "state": "OPEN" if pull["state"] == "OPEN" else "CLOSED",
+        "updated_at": pull["updated_at"],
+        "labels": [],
+        "closed_by_commit": False,
+        "closed_at": pull["merged_at"],
+        "blocked_by": [],
+        "pulls": [pull],
+    }
+
+
+def evidence_pull_numbers(
+    absent: Sequence[int], named: Mapping[int, Sequence[int]], facts: Mapping[int, IssueFacts]
+) -> list[int]:
+    """Return the pull request numbers to look up beyond what *facts* already hold."""
+    mentioned = {number for mentions in named.values() for number in mentions}
+    return sorted((set(absent) | mentioned) - set(facts))
+
+
+def combine_landing_evidence(
+    facts: Mapping[int, IssueFacts],
+    *,
+    absent: Sequence[int],
+    named: Mapping[int, Sequence[int]],
+    pulls: Mapping[int, PullFacts],
+    unread_pulls: AbstractSet[int] = frozenset(),
+) -> dict[int, IssueFacts]:
+    """Combine initial issue *facts* with *named* pull mentions and *pulls*.
+
+    *named* maps each issue whose comments were read to the pull request numbers
+    its trusted comments named (``[]`` when none were named).  Pull requests
+    standing in for *absent* numbers are added as issue facts, merged pull
+    requests named in *named* are attached to their closed issues, and
+    unlanded closed issues absent from *named* (unread comments) or naming an
+    unread pull request are withdrawn so they do not read as closed without a
+    merge.
+    """
+    unlanded = issues_needing_evidence(facts)
+    resolved: dict[int, IssueFacts] = {
+        number: {**issue, "pulls": list(issue["pulls"])} for number, issue in facts.items()
+    }
+    for number in absent:
+        if number in pulls:
+            resolved[number] = issue_from_pull(pulls[number])
+    for number, mentions in named.items():
+        linked = {pull["number"] for pull in resolved[number]["pulls"]}
+        resolved[number]["pulls"].extend(
+            pulls[m] for m in mentions if m in pulls and pulls[m]["merged"] and m not in linked
+        )
+    unsettled = [n for n in unlanded if n not in named] + [
+        n
+        for n, mentions in named.items()
+        if not landed(resolved[n]) and unread_pulls.intersection(mentions)
+    ]
+    for number in unsettled:
+        del resolved[number]
+    return resolved
 
 
 def _last_activity(issues: list[IssueFacts]) -> str | None:
