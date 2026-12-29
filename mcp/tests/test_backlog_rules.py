@@ -257,6 +257,12 @@ def test_equally_near_milestones_go_by_start_then_id() -> None:
 
 
 def test_work_aged_into_the_milestone_tier_comes_after_milestone_work() -> None:
-    aged = _issue(1, Tier.MILESTONE, aged=True, created_at=_THRESHOLD - timedelta(days=9))
+    aged = _issue(
+        1,
+        Tier.MILESTONE,
+        milestone=_milestone(2, started_at=None),
+        aged=True,
+        created_at=_THRESHOLD - timedelta(days=9),
+    )
 
     assert _numbers([aged, _issue(2, Tier.MILESTONE, milestone=_milestone())]) == [2, 1]
