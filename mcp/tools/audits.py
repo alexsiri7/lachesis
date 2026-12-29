@@ -31,7 +31,6 @@ from .specs import ACCEPTANCE_TESTS_COLOR, ACCEPTANCE_TESTS_LABEL, SPECS_DIR
 
 logger = logging.getLogger(__name__)
 
-AUDIT_LABEL = due_work.AUDIT_LABEL
 _AUDIT_COLOR = "5319e7"
 # Marks a security audit's issue, so its findings rank as security work even if retitled.
 SECURITY_AUDIT_LABEL = "security-audit"
@@ -166,9 +165,9 @@ async def audit_history(user_id: str) -> dict[str, Any]:
     # Every repository is read from GitHub at once, and alongside the route: one after
     # another they cost next_issue more than a minute.
     route, *reads = await asyncio.gather(route_run("audit"), *(_read_repo(repo) for repo in repos))
-    estimates = {kind: estimate_audit(runs, kind) for kind in due_work.AUDIT_KINDS}
+    estimates = {kind: estimate_audit(runs, kind) for kind in get_args(db.AuditKind)}
     return due_work.derive_audit_history(
-        dict(zip(repos, reads, strict=True)),
+        list(zip(repos, reads, strict=True)),
         runs,
         route["model"],
         estimates,
@@ -311,8 +310,8 @@ async def start_audit(repo: str, kind: db.AuditKind) -> dict[str, Any]:
         body = _north_star_body(repo, north_star)
     else:
         body = _audit_body(kind, capability, repo)
-    labels = [AUDIT_LABEL]
-    await _label(repo, AUDIT_LABEL, _AUDIT_COLOR)
+    labels = [due_work.AUDIT_LABEL]
+    await _label(repo, due_work.AUDIT_LABEL, _AUDIT_COLOR)
     if kind == "security":
         labels.append(SECURITY_AUDIT_LABEL)
         await _label(repo, SECURITY_AUDIT_LABEL, _SECURITY_COLOR)

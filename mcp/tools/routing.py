@@ -10,15 +10,13 @@ from typing import Any, get_args
 
 import db
 from settings import settings
+from vocabulary import ANTIGRAVITY, ANTIGRAVITY_PREFIX, CLAUDE, is_antigravity, is_claude
 
 from .fuel import antigravity_group, read
 from .repos import _require_user_id
 from .requirements import _resolve_repo
 from .scorecard import TRIAL_KINDS, _kind_score, closed_issues, failed, merged, scorecard
 
-CLAUDE = "claude"
-ANTIGRAVITY = "antigravity"
-ANTIGRAVITY_PREFIX = f"{ANTIGRAVITY}/"
 # A new model may be tried at once on any size up to this, then one size above its trust.
 TRIAL_UP_TO = 5
 # Trials of a kind stop at this many failures in a model's last judged runs of it, for a week.
@@ -29,15 +27,6 @@ _NEVER_TRIALLED = ("review",)
 # Claude plans and reviews these runs whichever model writes them, so they need its fuel too.
 _CLAUDE_REVIEWS = ("implementation",)
 _AGY_MODEL = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
-
-
-def is_claude(model: str) -> bool:
-    return CLAUDE in model.lower() and not is_antigravity(model)
-
-
-def is_antigravity(model: str) -> bool:
-    """Whether *model* runs on Google Antigravity: reported as ``antigravity/<agy model>``."""
-    return model.startswith(ANTIGRAVITY_PREFIX)
 
 
 def check_agy_model(model: str) -> str:

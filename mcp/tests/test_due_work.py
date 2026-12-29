@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, get_args
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
 import due_work
-from tools import milestones
+from tools import audits, milestones
+from vocabulary import AuditKind
 
 NOW = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
 
@@ -50,10 +51,10 @@ def _pull(number: int, days_ago: float, *, merged: bool = True) -> dict[str, Any
     }
 
 
-def _estimates(*, tokens: int | None = 100) -> dict[str, dict[str, Any]]:
+def _estimates(*, tokens: int | None = 100) -> dict[AuditKind, dict[str, Any]]:
     return {
         kind: {"estimate_tokens": tokens, "confidence": "low", "samples": 1}
-        for kind in due_work.AUDIT_KINDS
+        for kind in get_args(AuditKind)
     }
 
 
@@ -101,6 +102,14 @@ def test_audit_due_covers_every_due_reason() -> None:
     ) == (False, 0)
 
 
+def test_same_auditor_counts_concrete_claude_only_not_antigravity() -> None:
+    assert due_work.same_auditor("claude-opus-4-6", "claude") is True
+    assert due_work.same_auditor("antigravity/claude-opus-4-6", "claude") is False
+    assert (
+        due_work.same_auditor("antigravity/claude-opus-4-6", "antigravity/claude-opus-4-6") is True
+    )
+
+
 def test_audit_due_north_star_requires_north_star() -> None:
     assert due_work.audit_due("north-star", [], [_pull(1, 1)], "claude", NOW) == (False, 1)
     assert due_work.audit_due(
@@ -138,33 +147,39 @@ def test_audit_due_security_interval_boundary() -> None:
 
 def test_derive_audit_history_orders_by_merges_then_oldest_run() -> None:
     runs = [
-        # owner/a: architecture ran 5 days ago, 1 merge since; security ran 2 days ago, 0 merges
+        # owner/a: clean-code 2 merges; architecture 1 merge; tests failed 2d ago (0 merges)
+        _run(10, repo="owner/a", kind="clean-code"),
         _run(5, repo="owner/a", kind="architecture"),
         _run(2, repo="owner/a", kind="security"),
-        # clean-code ran 10 days ago, 2 merges since
-        _run(10, repo="owner/a", kind="clean-code"),
-        _run(1, repo="owner/a", kind="tests", capability="auth"),
+        _run(2.5, repo="owner/a", kind="tests", capability="auth"),
+        _run(2, repo="owner/a", kind="tests", capability="auth", outcome="failed"),
         _run(1, repo="owner/a", kind="requirements", capability="auth"),
-        # owner/b: security ran 70 days ago (interval due, 0 merges); clean-code never ran
+        # owner/b: 0 merges — clean-code never ran, security 70d old, architecture failed 10d ago
         _run(70, repo="owner/b", kind="security"),
-        _run(1, repo="owner/b", kind="architecture"),
+        _run(10, repo="owner/b", kind="architecture", outcome="failed"),
         _run(1, repo="owner/b", kind="tests"),
         _run(1, repo="owner/b", kind="requirements"),
     ]
-    reads = {
-        "owner/a": ([_pull(1, 7), _pull(2, 3)], ["auth"], False),
-        "owner/b": ([], [], False),
-        "owner/gone": None,
-    }
+    reads = [
+        ("owner/a", ([_pull(1, 7), _pull(2, 3)], ["auth"], False)),
+        ("owner/b", ([], [], False)),
+        ("owner/gone", None),
+    ]
 
     history = due_work.derive_audit_history(reads, runs, "claude", _estimates(), NOW)
 
     assert history["unreadable"] == ["owner/gone"]
+    # Age tie-break disagrees with (repo, kind) order on every 0-merge pair:
+    # ("owner/b", "clean-code") > ("owner/b", "architecture"),
+    # ("owner/b", "security") > ("owner/b", "architecture"), and
+    # ("owner/b", "architecture") > ("owner/a", "tests").
     assert [(item["repo"], item["kind"]) for item in history["due"]] == [
         ("owner/a", "clean-code"),  # 2 merges
         ("owner/a", "architecture"),  # 1 merge
         ("owner/b", "clean-code"),  # 0 merges, never run (datetime.min)
         ("owner/b", "security"),  # 0 merges, 70 days old
+        ("owner/b", "architecture"),  # 0 merges, 10 days old (failed)
+        ("owner/a", "tests"),  # 0 merges, 2 days old (failed)
     ]
 
 
@@ -176,7 +191,7 @@ def test_derive_audit_history_respects_capabilities_and_north_star_directly() ->
         _run(1, repo="owner/a", kind="tests", capability="auth"),
         _run(1, repo="owner/a", kind="requirements", capability="auth"),
     ]
-    reads = {"owner/a": ([], ["auth", "billing"], False)}
+    reads = [("owner/a", ([], ["auth", "billing"], False))]
 
     history = due_work.derive_audit_history(reads, runs, "claude", _estimates(), NOW)
 
@@ -186,6 +201,37 @@ def test_derive_audit_history_respects_capabilities_and_north_star_directly() ->
     assert by_kind["north-star"]["due"] is False
     assert by_kind["tests"]["due"] is True
     assert by_kind["tests"]["capability"] == "billing"
+
+
+def test_derive_audit_history_keeps_duplicate_repo_rows() -> None:
+    reads = [
+        ("owner/a", ([], [], False)),
+        ("owner/a", ([], [], False)),
+    ]
+
+    history = due_work.derive_audit_history(reads, [], "claude", _estimates(), NOW)
+
+    assert [entry["repo"] for entry in history["repos"]] == ["owner/a", "owner/a"]
+    assert len(history["due"]) == 10
+
+
+async def test_audit_history_preserves_duplicate_registered_rows() -> None:
+    registered = [
+        {"repo_name": "https://github.com/owner/a"},
+        {"repo_name": "owner/a"},
+    ]
+    with (
+        patch("tools.audits.route_run", AsyncMock(return_value={"model": "claude"})),
+        patch("tools.audits.db.list_audit_runs", return_value=[]),
+        patch("tools.audits.db.list_repos", return_value=registered),
+        patch("tools.audits.github.list_all_issues", AsyncMock(return_value=[])),
+        patch("tools.audits._capabilities", AsyncMock(return_value=[])),
+        patch("tools.audits._north_star", AsyncMock(return_value=None)),
+    ):
+        history = await audits.audit_history("test-uid")
+
+    assert [entry["repo"] for entry in history["repos"]] == ["owner/a", "owner/a"]
+    assert len(history["due"]) == 10
 
 
 # ---------------------------------------------------------------------------
@@ -226,24 +272,26 @@ def _review(
 
 def test_due_reviews_order_and_exclude_done_milestones() -> None:
     candidates = [
-        _candidate(1, "owner/a", "Old review, 1 merge"),
-        _candidate(2, "owner/a", "Never reviewed, 1 merge"),
+        _candidate(1, "owner/a", "Newer review, 1 merge"),
+        _candidate(2, "owner/b", "Never reviewed, 1 merge"),
         _candidate(3, "owner/a", "Recent review, 2 merges"),
         _candidate(4, "owner/a", "Done milestone, 3 merges"),
         _candidate(5, "owner/a", "No merges"),
-        _candidate(6, "owner/b", "Newer review, 1 merge"),
+        _candidate(6, "owner/b", "Older review, 1 merge"),
     ]
     counts = {1: 1, 2: 1, 3: 2, 4: 3, 6: 1}
     last_reviewed = {
-        1: NOW - timedelta(days=10),
+        1: NOW - timedelta(days=3),
         3: NOW - timedelta(days=1),
-        6: NOW - timedelta(days=3),
+        6: NOW - timedelta(days=10),
     }
     estimate = {"estimate_tokens": 250, "confidence": "normal", "samples": 5}
 
-    ordered = due_work.due_reviews(candidates, counts, last_reviewed, {4}, estimate)
+    ordered = due_work.due_reviews(candidates, counts, last_reviewed, {"owner/a": {4}}, estimate)
 
-    assert [entry["milestone"] for entry in ordered] == [3, 2, 1, 6]
+    # Milestone 6 (owner/b, 10 days ago) comes before 1 (owner/a, 3 days ago),
+    # and never-reviewed 2 (owner/b) comes before reviewed 1 (owner/a).
+    assert [entry["milestone"] for entry in ordered] == [3, 2, 6, 1]
     assert ordered[1]["last_reviewed_at"] is None
     assert ordered[0]["estimate_tokens"] == 250
 

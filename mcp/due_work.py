@@ -7,34 +7,19 @@ from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from vocabulary import CLAUDE, AuditKind, IssueSummary, is_claude
+
 AUDIT_LABEL = "audit"
 
 # A security audit falls due this long after its last successful run, changes or not.
 SECURITY_INTERVAL = timedelta(days=60)
 
-AUDIT_KINDS: tuple[str, ...] = (
-    "architecture",
-    "security",
-    "clean-code",
-    "tests",
-    "requirements",
-    "north-star",
-)
-
 # Audits that cover one capability at a time in a repository that uses specs.
-PER_CAPABILITY: tuple[str, ...] = ("tests", "requirements")
+PER_CAPABILITY: tuple[AuditKind, ...] = ("tests", "requirements")
 
 # A review started and not yet recorded is not offered again for this long, so two agents do
 # not take the same review; one whose run died is offered again once it has passed.
 REVIEW_HOLD = timedelta(hours=24)
-
-_CLAUDE = "claude"
-_ANTIGRAVITY_PREFIX = "antigravity/"
-_DEFAULT_ESTIMATE: dict[str, Any] = {
-    "estimate_tokens": None,
-    "confidence": "low",
-    "samples": 0,
-}
 
 
 def parse_time(value: str) -> datetime:
@@ -43,7 +28,7 @@ def parse_time(value: str) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def merged_since(listing: Sequence[Mapping[str, Any]], since: datetime | None) -> int:
+def merged_since(listing: Sequence[IssueSummary], since: datetime | None) -> int:
     """Pull requests merged into *listing*'s repository after *since* (all when None)."""
     return sum(
         1
@@ -66,9 +51,7 @@ def last_run(
 def same_auditor(ran: str, routed: str) -> bool:
     """Whether a run on *ran* counts as one on *routed*, the model route_run names. A run
     reports its concrete Claude model, where the route may say only ``claude``."""
-    return ran == routed or (
-        routed == _CLAUDE and _CLAUDE in ran.lower() and not ran.startswith(_ANTIGRAVITY_PREFIX)
-    )
+    return ran == routed or (routed == CLAUDE and is_claude(ran))
 
 
 def next_capability(capabilities: Sequence[str], runs: Sequence[Mapping[str, Any]]) -> str | None:
@@ -92,7 +75,7 @@ def last_audited(capability: str, runs: Sequence[Mapping[str, Any]]) -> str | No
 def audit_due(
     kind: str,
     runs: Sequence[Mapping[str, Any]],
-    listing: Sequence[Mapping[str, Any]],
+    listing: Sequence[IssueSummary],
     model: str,
     now: datetime,
     capability: str | None = None,
@@ -120,7 +103,7 @@ def audit_due(
     return False, merged
 
 
-def open_findings(run: Mapping[str, Any] | None, listing: Sequence[Mapping[str, Any]]) -> list[int]:
+def open_findings(run: Mapping[str, Any] | None, listing: Sequence[IssueSummary]) -> list[int]:
     """The issues *run* filed that are still open in *listing*."""
     if run is None:
         return []
@@ -142,7 +125,7 @@ def run_view(run: Mapping[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def open_audit(listing: Sequence[Mapping[str, Any]]) -> int | None:
+def open_audit(listing: Sequence[IssueSummary]) -> int | None:
     """The open audit issue number in *listing*, or ``None`` when none is open."""
     for item in listing:
         if (
@@ -155,10 +138,10 @@ def open_audit(listing: Sequence[Mapping[str, Any]]) -> int | None:
 
 
 def derive_audit_history(
-    reads: Mapping[str, tuple[Sequence[Mapping[str, Any]], Sequence[str], bool] | None],
+    reads: Sequence[tuple[str, tuple[Sequence[IssueSummary], Sequence[str], bool] | None]],
     runs: Sequence[Mapping[str, Any]],
     model: str,
-    estimates: Mapping[str, Mapping[str, Any]],
+    estimates: Mapping[AuditKind, Mapping[str, Any]],
     now: datetime,
 ) -> dict[str, Any]:
     """Turn per-repo reads, audit *runs*, routed *model*, *estimates* and *now* into
@@ -167,14 +150,14 @@ def derive_audit_history(
     due: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     unreadable: list[str] = []
     epoch = datetime.min.replace(tzinfo=UTC)
-    for repo, read in reads.items():
+    for repo, read in reads:
         if read is None:
             unreadable.append(repo)
             continue
         listing, capabilities, has_north_star = read
         repo_runs = [r for r in runs if r["repo_name"] == repo]
         audits = []
-        for kind in AUDIT_KINDS:
+        for kind, estimate in estimates.items():
             mine = [r for r in repo_runs if r["kind"] == kind]
             capability = next_capability(capabilities, mine) if kind in PER_CAPABILITY else None
             is_due, merged = audit_due(
@@ -206,7 +189,7 @@ def derive_audit_history(
                             "repo": repo,
                             "kind": kind,
                             "capability": capability,
-                            **estimates.get(kind, _DEFAULT_ESTIMATE),
+                            **estimate,
                         },
                     )
                 )
@@ -233,7 +216,7 @@ def derive_audit_history(
 def merged_since_review(
     spec_changes: Sequence[int],
     last_reviewed: datetime | None,
-    listing: Sequence[Mapping[str, Any]],
+    listing: Sequence[IssueSummary],
 ) -> int:
     """The *spec_changes* that *listing* shows merged after *last_reviewed* (any merged when
     it is None): a milestone with any is due for review."""
@@ -252,7 +235,7 @@ def last_reviewed_at(reviews: Sequence[Mapping[str, Any]]) -> dict[int, datetime
 
 def review_merge_counts(
     candidates: Sequence[Mapping[str, Any]],
-    listings: Mapping[str, Sequence[Mapping[str, Any]] | None],
+    listings: Mapping[str, Sequence[IssueSummary] | None],
     last_reviewed: Mapping[int, datetime],
 ) -> dict[int, int]:
     """Merged spec-change counts since last review per milestone with at least one merge."""
@@ -285,19 +268,21 @@ def due_reviews(
     candidates: Sequence[Mapping[str, Any]],
     counts: Mapping[int, int],
     last_reviewed: Mapping[int, datetime],
-    done_ids: AbstractSet[int],
+    done_by_repo: Mapping[str, AbstractSet[int] | None],
     estimate: Mapping[str, Any],
 ) -> list[dict[str, Any]]:
     """Order due milestone reviews: most merged spec changes first, then never reviewed,
-    then oldest review, excluding milestones in *done_ids* or without merges."""
+    then oldest review, excluding milestones in *done_by_repo* (or whose repository could
+    not be derived) or without merges."""
     epoch = datetime.min.replace(tzinfo=UTC)
     due: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     for candidate in candidates:
         milestone_id = candidate["id"]
-        count = counts.get(milestone_id, 0)
-        if not count or milestone_id in done_ids:
-            continue
         repo = candidate["repo_name"]
+        count = counts.get(milestone_id, 0)
+        done = done_by_repo.get(repo, frozenset())
+        if not count or done is None or milestone_id in done:
+            continue
         last = last_reviewed.get(milestone_id)
         due.append(
             (
@@ -329,20 +314,12 @@ def derive_review_history(
 ) -> dict[str, Any]:
     """Combine merge counts, derived done milestone ids, and review records into
     ``review_history``'s due list, in-progress holds, and unreadable repositories."""
-    done_ids = {
-        milestone_id for ids in done_by_repo.values() if ids is not None for milestone_id in ids
-    }
-    readable_candidates = [
-        candidate
-        for candidate in candidates
-        if done_by_repo.get(candidate["repo_name"], set()) is not None
-    ]
     return {
-        "due": due_reviews(readable_candidates, counts, last_reviewed, done_ids, estimate),
+        "due": due_reviews(candidates, counts, last_reviewed, done_by_repo, estimate),
         "in_progress": sorted(in_progress_reviews(reviews, now)),
         "unreadable": [
             repo
             for repo in repos
-            if repo in unreadable_listings or done_by_repo.get(repo, set()) is None
+            if repo in unreadable_listings or done_by_repo.get(repo, frozenset()) is None
         ],
     }
