@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
 import httpx
 
 import db
+import due_work
 import github
 import notify
 from backlog_rules import is_started
 from derive import landed
 from spec_reference import SpecReference
 
-from .audits import _merged_since
 from .estimates import estimate_milestone_review
 from .repos import _require_user_id, normalize_repo
 from .requirements import _resolve_repo
@@ -473,21 +473,6 @@ async def review_milestone(repo: str, milestone: int) -> dict[str, Any]:
     }
 
 
-# A review started and not yet recorded is not offered again for this long, so two agents do
-# not take the same review; one whose run died is offered again once it has passed.
-_REVIEW_HOLD = timedelta(hours=24)
-
-
-def _merged_since_review(
-    spec_changes: list[int], last_reviewed: datetime | None, listing: list[github.IssueSummary]
-) -> int:
-    """The *spec_changes* that *listing* shows merged after *last_reviewed* (any merged when
-    it is None): a milestone with any is due for review."""
-    return _merged_since(
-        [item for item in listing if item["number"] in spec_changes], last_reviewed
-    )
-
-
 async def _listing(repo: str) -> list[github.IssueSummary] | None:
     """*repo*'s whole listing, ``None`` when it cannot be read."""
     try:
@@ -511,94 +496,49 @@ async def _done(repo: str, candidates: list[dict[str, Any]]) -> set[int] | None:
     return {c["id"] for c, d in zip(candidates, derived, strict=True) if d.state == "done"}
 
 
-def _in_progress(reviews: list[dict[str, Any]], now: datetime) -> dict[int, datetime]:
-    """When each milestone's latest review started, among *reviews* in any order, for
-    those not yet recorded that started within ``_REVIEW_HOLD`` of *now*."""
-    by_start = sorted(reviews, key=lambda review: (review["started_at"], review["id"]))
-    latest = {review["milestone_id"]: review for review in by_start}
-    return {
-        milestone: review["started_at"]
-        for milestone, review in latest.items()
-        if review["reviewed_at"] is None and review["started_at"] > now - _REVIEW_HOLD
-    }
-
-
 async def review_history(user_id: str) -> dict[str, Any]:
     """The milestones due for review across the registered repositories, in order, each
     with its estimate: most spec changes merged since the last review first, then one never
     reviewed, then the oldest review. A done milestone is never due. ``in_progress`` names
-    the milestones whose review started within ``_REVIEW_HOLD`` and is not yet recorded;
-    ``unreadable`` names the repositories whose listing or milestones could not be read."""
+    the milestones whose review started within ``due_work.REVIEW_HOLD`` and is not yet
+    recorded; ``unreadable`` names the repositories whose listing or milestones could not be
+    read."""
     registered = {normalize_repo(row["repo_name"]) for row in db.list_repos(user_id)}
     candidates = [
-        candidate
+        {**candidate, "repo_name": normalize_repo(candidate["repo_name"])}
         for candidate in db.list_review_candidates(user_id)
         if normalize_repo(candidate["repo_name"]) in registered
     ]
     reviews = db.list_milestone_reviews(user_id)
-    last_reviewed: dict[int, datetime] = {}
-    for review in reviews:
-        if review["reviewed_at"] is not None:
-            milestone = review["milestone_id"]
-            last_reviewed[milestone] = max(
-                review["reviewed_at"], last_reviewed.get(milestone, review["reviewed_at"])
-            )
-    repos = sorted({normalize_repo(candidate["repo_name"]) for candidate in candidates})
+    last_reviewed = due_work.last_reviewed_at(reviews)
+    repos = sorted({candidate["repo_name"] for candidate in candidates})
     listings = dict(zip(repos, await asyncio.gather(*map(_listing, repos)), strict=True))
-    merged: dict[str, list[tuple[dict[str, Any], int]]] = {}
+    counts = due_work.review_merge_counts(candidates, listings, last_reviewed)
+    merged: dict[str, list[dict[str, Any]]] = {}
     for candidate in candidates:
-        repo = normalize_repo(candidate["repo_name"])
-        listing = listings[repo]
-        if listing is None:
-            continue
-        count = _merged_since_review(
-            candidate["spec_changes"], last_reviewed.get(candidate["id"]), listing
-        )
-        if count:
-            merged.setdefault(repo, []).append((candidate, count))
+        if candidate["id"] in counts:
+            merged.setdefault(candidate["repo_name"], []).append(candidate)
     done = dict(
         zip(
             merged,
-            await asyncio.gather(
-                *(_done(repo, [c for c, _ in pairs]) for repo, pairs in merged.items())
-            ),
+            await asyncio.gather(*(_done(repo, items) for repo, items in merged.items())),
             strict=True,
         )
     )
     estimate = estimate_milestone_review(
         [review for review in reviews if review["reviewed_at"] is not None]
     )
-    epoch = datetime.min.replace(tzinfo=UTC)
-    due: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    for repo, pairs in merged.items():
-        finished = done[repo]
-        if finished is None:
-            continue
-        for candidate, count in pairs:
-            if candidate["id"] in finished:
-                continue
-            last = last_reviewed.get(candidate["id"])
-            due.append(
-                (
-                    (-count, last is not None, last or epoch, repo, candidate["id"]),
-                    {
-                        "repo": repo,
-                        "milestone": candidate["id"],
-                        "title": candidate["title"],
-                        "merged_since": count,
-                        "last_reviewed_at": last.isoformat() if last else None,
-                        **estimate,
-                    },
-                )
-            )
-    due.sort(key=lambda entry: entry[0])
-    return {
-        "due": [entry for _, entry in due],
-        "in_progress": sorted(_in_progress(reviews, datetime.now(UTC))),
-        "unreadable": [
-            repo for repo in repos if listings[repo] is None or done.get(repo, set()) is None
-        ],
-    }
+    return due_work.derive_review_history(
+        repos,
+        candidates,
+        counts,
+        last_reviewed,
+        done,
+        reviews,
+        estimate,
+        {repo for repo, listing in listings.items() if listing is None},
+        datetime.now(UTC),
+    )
 
 
 async def next_milestone_review(
@@ -639,7 +579,7 @@ def _review_view(review: dict[str, Any]) -> dict[str, Any]:
 
 async def start_milestone_review(repo: str, milestone: int) -> dict[str, Any]:
     """Record that a review of started *milestone* in *repo* starts now, so the factory is
-    not offered it again for ``_REVIEW_HOLD`` unless it is recorded first.
+    not offered it again for ``due_work.REVIEW_HOLD`` unless it is recorded first.
 
     Refused while a review of it that started within that time is not yet recorded.
     """
@@ -647,7 +587,9 @@ async def start_milestone_review(repo: str, milestone: int) -> dict[str, Any]:
     repo = await _resolve_repo(repo, require_registered=True)
     row = _require_milestone(user_id, repo, milestone)
     _require_started(row)
-    started = _in_progress(db.list_milestone_reviews(user_id), datetime.now(UTC)).get(milestone)
+    started = due_work.in_progress_reviews(
+        db.list_milestone_reviews(user_id), datetime.now(UTC)
+    ).get(milestone)
     if started is not None:
         raise ValueError(
             f"A review of milestone {milestone} started at {started.isoformat()} and is not "

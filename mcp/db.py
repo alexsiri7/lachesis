@@ -57,6 +57,7 @@ from typing import Any, Literal, get_args
 from sqlalchemy import Connection, Engine, create_engine, text
 
 from settings import settings
+from vocabulary import AuditKind
 
 logger = logging.getLogger(__name__)
 
@@ -1319,7 +1320,6 @@ def sizes_by_issue(user_id: str, repo_name: str | None = None) -> dict[tuple[str
 # lachesis_audit_runs
 # ---------------------------------------------------------------------------
 
-AuditKind = Literal["architecture", "security", "clean-code", "tests", "requirements", "north-star"]
 AuditOutcome = Literal["clean", "findings", "failed"]
 
 _AUDIT_RUN_COLUMNS = (

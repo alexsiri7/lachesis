@@ -20,6 +20,7 @@ import httpx
 
 from derive import ActivityFailure, BlockerFacts, CheckFacts, IssueFacts, PullFacts, landed
 from settings import settings
+from vocabulary import IssueSummary
 
 logger = logging.getLogger(__name__)
 
@@ -354,23 +355,6 @@ async def list_open_issues(repo: str) -> list[dict[str, Any]]:
         ),
         key=lambda i: int(i["number"]),
     )
-
-
-class IssueSummary(TypedDict):
-    """One issue or pull request as the /issues listing reports it."""
-
-    number: int
-    title: str
-    url: str
-    body: str
-    state: Literal["open", "closed"]
-    labels: list[str]
-    is_pull_request: bool
-    merged: bool
-    created_at: str | None
-    updated_at: str | None
-    closed_at: str | None
-    state_reason: str | None
 
 
 _ISSUES_PAGE_SIZE = 100
