@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
+import due_work
 import landing
 import main
 from auth import current_db_user_id
@@ -775,7 +776,7 @@ def _pull(number: int, *, closed_at: str | None, merged: bool = True) -> dict[st
 def test_a_review_falls_due_only_on_a_merge_since_the_last(
     pull: dict[str, Any], last_reviewed: datetime | None, due: int
 ) -> None:
-    assert milestones._merged_since_review([170], last_reviewed, [pull]) == due
+    assert due_work.merged_since_review([170], last_reviewed, [pull]) == due
 
 
 _MERGED = [_pull(170, closed_at="2026-12-11T00:00:00Z")]

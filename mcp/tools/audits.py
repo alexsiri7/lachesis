@@ -11,6 +11,7 @@ from typing import Any, Literal, get_args
 import httpx
 
 import db
+import due_work
 import github
 from spec_reference import SpecReference, append_reference
 
@@ -25,22 +26,16 @@ from .requirements import (
     SPEC_GAP_LABEL,
     _resolve_repo,
 )
-from .routing import CLAUDE, is_claude, route_run
+from .routing import route_run
 from .specs import ACCEPTANCE_TESTS_COLOR, ACCEPTANCE_TESTS_LABEL, SPECS_DIR
 
 logger = logging.getLogger(__name__)
 
-AUDIT_LABEL = "audit"
+AUDIT_LABEL = due_work.AUDIT_LABEL
 _AUDIT_COLOR = "5319e7"
 # Marks a security audit's issue, so its findings rank as security work even if retitled.
 SECURITY_AUDIT_LABEL = "security-audit"
 _SECURITY_COLOR = "b60205"
-
-# A security audit falls due this long after its last successful run, changes or not.
-SECURITY_INTERVAL = timedelta(days=60)
-
-# Audits that cover one capability at a time in a repository that uses specs.
-_PER_CAPABILITY: tuple[db.AuditKind, ...] = ("tests", "requirements")
 
 Finding = Literal["weak_test", "unmet_requirement", "undescribed_behaviour", "ambiguous_wording"]
 
@@ -116,11 +111,6 @@ async def _label(repo: str, name: str, color: str) -> None:
         logger.warning("audits: could not ensure label %s in %s error=%r", name, repo, exc)
 
 
-def _parse_time(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value)
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
-
-
 async def report_audit_run(
     repo: str,
     kind: db.AuditKind,
@@ -138,7 +128,7 @@ async def report_audit_run(
         raise ValueError("model must name the model that ran the audit")
     if tokens_in < 0 or tokens_out < 0:
         raise ValueError("tokens must not be negative")
-    finished = _parse_time(finished_at)
+    finished = due_work.parse_time(finished_at)
     if finished > datetime.now(UTC) + timedelta(minutes=5):
         raise ValueError(f"finished_at must not be in the future, got {finished_at!r}")
     user_id = _require_user_id()
@@ -157,93 +147,9 @@ async def report_audit_run(
     )
 
 
-def _merged_since(listing: list[github.IssueSummary], since: datetime | None) -> int:
-    """Pull requests merged into *listing*'s repository after *since* (all when None)."""
-    return sum(
-        1
-        for item in listing
-        if item["is_pull_request"]
-        and item["merged"]
-        and item["closed_at"]
-        and (since is None or _parse_time(item["closed_at"]) > since)
-    )
-
-
-def _last(runs: list[dict[str, Any]], *, successful: bool = False) -> dict[str, Any] | None:
-    chosen = [run for run in runs if not successful or run["outcome"] != "failed"]
-    return chosen[-1] if chosen else None
-
-
-def _same_auditor(ran: str, routed: str) -> bool:
-    """Whether a run on *ran* counts as one on *routed*, the model route_run names. A run
-    reports its concrete Claude model, where the route may say only ``claude``."""
-    return ran == routed or (routed == CLAUDE and is_claude(ran))
-
-
-def _due(
-    kind: str,
-    runs: list[dict[str, Any]],
-    listing: list[github.IssueSummary],
-    model: str,
-    now: datetime,
-) -> tuple[bool, int]:
-    """Whether an audit of *kind* with these *runs* (oldest first) is due, and the pull
-    requests merged since its last run. A capability never audited by a per-capability
-    kind makes it due too; the caller adds that."""
-    last = _last(runs)
-    success = _last(runs, successful=True)
-    merged = _merged_since(listing, success["finished_at"] if success else None)
-    if last is None or last["outcome"] == "failed" or success is None:
-        return True, merged
-    if merged or not _same_auditor(success["model"], model):
-        return True, merged
-    if kind == "security" and now - success["finished_at"] >= SECURITY_INTERVAL:
-        return True, merged
-    return False, merged
-
-
 async def _capabilities(repo: str) -> list[str]:
     entries = await github.list_files(repo, SPECS_DIR)
     return sorted(e["name"] for e in entries or [] if e.get("type") == "dir")
-
-
-def _next_capability(capabilities: list[str], runs: list[dict[str, Any]]) -> str | None:
-    """The capability audited least recently by these *runs*, one never audited first."""
-    if not capabilities:
-        return None
-    last: dict[str, datetime] = {}
-    for run in runs:
-        if run["capability"] in capabilities and run["outcome"] != "failed":
-            last[run["capability"]] = run["finished_at"]
-    epoch = datetime.min.replace(tzinfo=UTC)
-    return min(capabilities, key=lambda name: (last.get(name, epoch), name))
-
-
-def _last_audited(capability: str, runs: list[dict[str, Any]]) -> str | None:
-    """When *capability* was last audited successfully by these *runs*, ``None`` if never."""
-    audited = [r for r in runs if r["capability"] == capability and r["outcome"] != "failed"]
-    return audited[-1]["finished_at"].isoformat() if audited else None
-
-
-def _open_findings(run: dict[str, Any] | None, listing: list[github.IssueSummary]) -> list[int]:
-    """The issues *run* filed that are still open in *listing*."""
-    if run is None:
-        return []
-    still_open = {int(item["number"]) for item in listing if item["state"] == "open"}
-    return [number for number in run["issues"] if number in still_open]
-
-
-def _run_view(run: dict[str, Any] | None) -> dict[str, Any] | None:
-    if run is None:
-        return None
-    return {
-        "finished_at": run["finished_at"].isoformat(),
-        "outcome": run["outcome"],
-        "model": run["model"],
-        "issues": run["issues"],
-        "capability": run["capability"],
-        "tokens": run["tokens_in"] + run["tokens_out"],
-    }
 
 
 async def audit_history(user_id: str) -> dict[str, Any]:
@@ -252,73 +158,22 @@ async def audit_history(user_id: str) -> dict[str, Any]:
     that uses specs when each capability was last audited; then the due audits in order,
     each with its estimate: most pull requests merged since their last run first, then the
     oldest last run."""
-    now = datetime.now(UTC)
-    runs = db.list_audit_runs(user_id)
+    runs = [
+        {**run, "repo_name": normalize_repo(run["repo_name"])}
+        for run in db.list_audit_runs(user_id)
+    ]
     repos = [normalize_repo(row["repo_name"]) for row in db.list_repos(user_id)]
     # Every repository is read from GitHub at once, and alongside the route: one after
     # another they cost next_issue more than a minute.
     route, *reads = await asyncio.gather(route_run("audit"), *(_read_repo(repo) for repo in repos))
-    model = route["model"]
-    listings: list[dict[str, Any]] = []
-    due: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
-    unreadable: list[str] = []
-    for repo, read in zip(repos, reads, strict=True):
-        if read is None:
-            unreadable.append(repo)
-            continue
-        listing, capabilities, has_north_star = read
-        repo_runs = [r for r in runs if normalize_repo(r["repo_name"]) == repo]
-        audits = []
-        for kind in get_args(db.AuditKind):
-            mine = [r for r in repo_runs if r["kind"] == kind]
-            is_due, merged = _due(kind, mine, listing, model, now)
-            capability = _next_capability(capabilities, mine) if kind in _PER_CAPABILITY else None
-            if capability is not None and _last_audited(capability, mine) is None:
-                is_due = True
-            if kind == "north-star" and not has_north_star:
-                is_due = False
-            last = _last(mine)
-            audits.append(
-                {
-                    "kind": kind,
-                    "last_run": _run_view(last),
-                    "open_findings": _open_findings(last, listing),
-                    "due": is_due,
-                    "merged_since": merged,
-                    "capability": capability,
-                }
-            )
-            if is_due:
-                oldest = last["finished_at"] if last else datetime.min.replace(tzinfo=UTC)
-                due.append(
-                    (
-                        (-merged, oldest, repo, kind),
-                        {
-                            "repo": repo,
-                            "kind": kind,
-                            "capability": capability,
-                            **estimate_audit(runs, kind),
-                        },
-                    )
-                )
-        listings.append(
-            {
-                "repo": repo,
-                "audits": audits,
-                "open_audit": _open_audit(listing),
-                "capabilities": [
-                    {"capability": name, "last_audited": _last_audited(name, repo_runs)}
-                    for name in capabilities
-                ],
-            }
-        )
-    due.sort(key=lambda entry: entry[0])
-    return {
-        "model": model,
-        "repos": listings,
-        "due": [entry for _, entry in due],
-        "unreadable": unreadable,
-    }
+    estimates = {kind: estimate_audit(runs, kind) for kind in due_work.AUDIT_KINDS}
+    return due_work.derive_audit_history(
+        dict(zip(repos, reads, strict=True)),
+        runs,
+        route["model"],
+        estimates,
+        datetime.now(UTC),
+    )
 
 
 async def _read_repo(repo: str) -> tuple[list[github.IssueSummary], list[str], bool] | None:
@@ -375,17 +230,6 @@ async def next_audit(
         if budget is not None and not fits(audit["estimate_tokens"], budget["left_tokens"]):
             continue
         return {**audit, "model": history["model"]}
-    return None
-
-
-def _open_audit(listing: list[github.IssueSummary]) -> int | None:
-    for item in listing:
-        if (
-            not item["is_pull_request"]
-            and item["state"] == "open"
-            and AUDIT_LABEL in item["labels"]
-        ):
-            return int(item["number"])
     return None
 
 
@@ -446,7 +290,7 @@ async def start_audit(repo: str, kind: db.AuditKind) -> dict[str, Any]:
     user_id = _require_user_id()
     repo = await _resolve_repo(repo, require_registered=True)
     listing = await github.list_all_issues(repo)
-    earlier = _open_audit(listing)
+    earlier = due_work.open_audit(listing)
     if earlier is not None:
         raise ValueError(
             f"Audit issue #{earlier} in {repo} is still open: finish it before starting another."

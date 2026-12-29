@@ -9,12 +9,22 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from due_work import (
+    audit_due as _due,
+)
+from due_work import (
+    last_audited as _last_audited,
+)
+from due_work import (
+    merged_since as _merged_since,
+)
+from due_work import (
+    next_capability as _next_capability,
+)
+from due_work import (
+    open_findings as _open_findings,
+)
 from tools.audits import (
-    _due,
-    _last_audited,
-    _merged_since,
-    _next_capability,
-    _open_findings,
     audit_history,
     file_audit_finding,
     next_audit,
