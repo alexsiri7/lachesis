@@ -13,6 +13,7 @@ import db
 import github
 import notify
 from backlog_rules import NEEDS_AUTHOR_LABEL, SPRINT, sprint_start
+from budget_gate import fits
 from settings import settings
 
 from . import routing
@@ -154,15 +155,6 @@ def estimates_by_issue(rows: list[dict[str, Any]]) -> dict[tuple[str, int], int 
     """Return each estimated issue's tokens in the estimate *rows*, keyed by
     ``(repo, issue)``."""
     return {(normalize_repo(row["repo_name"]), row["issue"]): row["tokens"] for row in rows}
-
-
-def fits(estimate: int | None, left_tokens: int) -> bool:
-    """Whether work estimated at *estimate* fits *left_tokens*.
-
-    An issue with no estimate fits while any budget is left: with no history every
-    estimate is missing, and leaving them out would stall all work.
-    """
-    return left_tokens > 0 and (estimate or 0) <= left_tokens
 
 
 def capacity_points(budget_tokens: int, price: Price) -> int | None:

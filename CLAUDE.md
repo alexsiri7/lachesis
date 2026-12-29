@@ -39,6 +39,7 @@ mcp/               FastMCP app (mirrors kindred/mcp/)
   proved.py        Asks bin/rules, the proved program: is a requirement done, up to which size is a model trusted. To change either rule, follow proved/README.md; the source is there, and CI cannot rebuild it
   bin/rules        Built from proved/, with its checksum beside it
   backlog_rules.py The rules that order the backlog (tiers, ageing, tie-breaks, the sprint calendar), on plain data; tools/requirements.py reads what they need
+  budget_gate.py   Pure budget and pace gate for starting work and planning a sprint
   dashboard.py     Summarises the dashboard's concurrent repository reads, audit histories, waiting issues and setup faults on plain data
   deployments.py   Production deployment filter and status-list reduction to a deployment verdict on plain data
   derive.py        Derives requirement and spec-change status from linked issues and pull requests, including the landing-evidence rules (trusted comments, PR stand-ins, unsettled issues)

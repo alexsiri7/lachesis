@@ -195,8 +195,13 @@ async def test_next_audit_passes_over_an_audit_too_big_for_the_budget_left() -> 
 
 async def test_next_audit_waits_while_spending_is_ahead_of_pace() -> None:
     history = _history([_due_audit("owner/a", "security", 10)], {"owner/a": None})
+    read_history = AsyncMock(return_value=history)
 
-    assert await _next(history, None, _budget(100, within_pace=False)) is None
+    with patch("tools.audits.audit_history", read_history):
+        assert await next_audit("test-uid", None, _budget(100, within_pace=False)) is None
+        assert await next_audit("test-uid", None, _budget(0, within_pace=False)) is None
+
+    read_history.assert_not_called()
 
 
 async def test_audit_history_reads_every_repository_at_once() -> None:

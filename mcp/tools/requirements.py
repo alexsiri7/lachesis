@@ -21,6 +21,7 @@ import groups
 import landing
 from auth import current_db_user_id
 from backlog_rules import IN_PROGRESS_LABEL, NEEDS_AUTHOR_LABEL, SECURITY_LABEL
+from budget_gate import hold_reason
 from dashboard import DashboardRepo, WaitingOnAuthor
 from derive import ActivityFailure, IssueFacts, derive, linked_issue_numbers
 from settings import settings
@@ -1638,9 +1639,6 @@ async def _scan_repo(
     within pace and its estimate fits the budget left: only security work may draw on
     the reserve.
     """
-    # sprints imports this module, so it cannot be imported at the top.
-    from .sprints import fits
-
     order = await _backlog_order(repo, user_id, now)
     open_titles = {item["number"]: item["title"] for item in order}
     candidate: dict[str, Any] | None = None
@@ -1661,15 +1659,13 @@ async def _scan_repo(
         if NEEDS_AUTHOR_LABEL in item["labels"]:
             saw_waiting = True
             continue
-        if budget is not None and SECURITY_LABEL not in item["labels"]:
-            if budget["left_tokens"] <= 0:
+        if SECURITY_LABEL not in item["labels"]:
+            held = hold_reason(budget, estimates.get((repo, item["number"])))
+            if held == "budget_spent":
                 saw_over_budget = True
                 continue
-            if budget["within_pace"] is False:
+            if held == "over_pace":
                 saw_over_pace = True
-                continue
-            if not fits(estimates.get((repo, item["number"])), budget["left_tokens"]):
-                saw_over_budget = True
                 continue
         blockers = await _open_blockers(repo, item["number"], open_titles, cache)
         if blockers:

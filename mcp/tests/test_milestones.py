@@ -876,8 +876,24 @@ async def _next_review(
 
 
 async def test_next_review_waits_while_spending_is_ahead_of_pace() -> None:
-    due = [_due_review(_REPO, 10)]
-    assert await _next_review(due, None, {"within_pace": False, "left_tokens": 100}) is None
+    history = AsyncMock(
+        return_value={"due": [_due_review(_REPO, 10)], "in_progress": [], "unreadable": []}
+    )
+    with patch("tools.milestones.review_history", history):
+        assert (
+            await milestones.next_milestone_review(
+                "test-uid", None, {"within_pace": False, "left_tokens": 100}
+            )
+            is None
+        )
+        assert (
+            await milestones.next_milestone_review(
+                "test-uid", None, {"within_pace": False, "left_tokens": 0}
+            )
+            is None
+        )
+
+    history.assert_not_called()
 
 
 async def test_next_review_passes_over_one_too_big_for_the_budget_left() -> None:
