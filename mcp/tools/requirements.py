@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, date, datetime
 from typing import Any, NamedTuple
 
@@ -15,12 +14,14 @@ import httpx
 import yaml
 
 import backlog_rules
+import dashboard
 import db
 import github
 import groups
 import landing
 from auth import current_db_user_id
 from backlog_rules import IN_PROGRESS_LABEL, NEEDS_AUTHOR_LABEL, SECURITY_LABEL
+from dashboard import DashboardRepo, WaitingOnAuthor
 from derive import ActivityFailure, IssueFacts, derive, linked_issue_numbers
 from settings import settings
 from spec_reference import SpecReference, append_reference, parse_reference
@@ -847,6 +848,54 @@ def _normalize_stored_status(post: frontmatter.Post) -> None:
         post["status"] = canonical
 
 
+class _RequirementCopy(NamedTuple):
+    """One deduplicated requirement entry with its linked issues and landing candidate."""
+
+    entry: dict[str, Any]
+    numbers: list[int]
+    landing_candidate: landing.Candidate | None
+
+
+class _DeduplicatedRequirement(NamedTuple):
+    """One deduplicated requirement file before entry construction."""
+
+    id: str
+    status: str
+    path: str
+    content: str
+    post: frontmatter.Post
+    pr_info: dict[str, Any] | None
+
+    def build(self) -> _RequirementCopy:
+        """Build the listing entry, linked issues, and optional landing candidate."""
+        numbers = linked_issue_numbers(self.post)
+        pr = _pr_field(self.pr_info)
+        entry = {
+            "id": self.id,
+            "title": self.post["title"],
+            "status": self.status,
+            "github_issue": self.post.get("github_issue"),
+            "pr": pr,
+            "warning": _entry_warning(pr, numbers),
+            **_inactive_fields(self.post),
+        }
+        candidate = landing.Candidate(self.path, self.content, entry) if pr is None else None
+        return _RequirementCopy(entry, numbers, candidate)
+
+
+def _requirement_entries(copies: _Copies) -> Iterator[_DeduplicatedRequirement]:
+    """Yield deduplicated requirement files so callers filter on status before building entries."""
+    seen_ids: set[str] = set()
+    for path, (content, pr_info) in copies.items():
+        post = frontmatter.loads(content)
+        req_id = _requirement_id(path, post)
+        if pr_info is not None and req_id in seen_ids:
+            continue
+        seen_ids.add(req_id)
+        req_status = canonical_status(post.get("status", ""))
+        yield _DeduplicatedRequirement(req_id, req_status, path, content, post, pr_info)
+
+
 async def list_requirements(repo: str, include_inactive: bool = False) -> list[dict[str, Any]]:
     """Return all requirements for a given repo (id, title, status, github_issue).
 
@@ -878,33 +927,16 @@ async def list_requirements(repo: str, include_inactive: bool = False) -> list[d
         await _read_pull_request_branch(repo, open_pr, copies)
 
     results: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
     pending: _Pending = []
     landing_candidates: list[landing.Candidate] = []
-    for path, (content, pr_info) in copies.items():
-        post = frontmatter.loads(content)
-        req_id = _requirement_id(path, post)
-        if pr_info is not None and req_id in seen_ids:
+    for req in _requirement_entries(copies):
+        if not include_inactive and req.status in INACTIVE_STATUSES:
             continue
-        seen_ids.add(req_id)
-        req_status = canonical_status(post.get("status", ""))
-        if not include_inactive and req_status in INACTIVE_STATUSES:
-            continue
-        numbers = linked_issue_numbers(post)
-        pr = _pr_field(pr_info)
-        entry = {
-            "id": req_id,
-            "title": post["title"],
-            "status": req_status,
-            "github_issue": post.get("github_issue"),
-            "pr": pr,
-            "warning": _entry_warning(pr, numbers),
-            **_inactive_fields(post),
-        }
-        results.append(entry)
-        pending.append((entry, numbers, pr is not None))
-        if pr is None:
-            landing_candidates.append(landing.Candidate(path, content, entry))
+        item = req.build()
+        results.append(item.entry)
+        pending.append((item.entry, item.numbers, item.entry["pr"] is not None))
+        if item.landing_candidate is not None:
+            landing_candidates.append(item.landing_candidate)
 
     await _attach_derived(repo, pending)
     await landing.notify_landed(repo, landing_candidates)
@@ -1904,13 +1936,6 @@ async def next_issue(repo: str | None = None) -> dict[str, Any]:
     }
 
 
-class WaitingOnAuthor(NamedTuple):
-    """The questions waiting on the author, and the repos that could not be searched."""
-
-    issues: list[dict[str, Any]]
-    unreadable: list[str]
-
-
 async def waiting_on_author(repos: list[str], deadline: float | None = None) -> WaitingOnAuthor:
     """Return every open ``needs-author`` issue across *repos*, oldest first.
 
@@ -1944,28 +1969,8 @@ _DASHBOARD_CONCURRENCY = 6
 _DASHBOARD_SECONDS = 25
 
 
-class _DashboardRepo:
-    """What get_dashboard read from one repository, merged with the others afterwards."""
-
-    def __init__(self, repo: str, auto_merge_unavailable: bool) -> None:
-        self.repo = repo
-        # Its pull requests are merged directly, so none is a fault for want of automerge.
-        self.auto_merge_unavailable = auto_merge_unavailable
-        self.entry: dict[str, Any] | None = None
-        self.candidates: list[groups.Candidate] = []
-        self.status_counts: Counter[str] = Counter()
-        self.spec_change_counts: Counter[str] = Counter()
-        self.spec_gaps: dict[str, int] | None = None
-        self.faults: list[dict[str, Any]] = []
-        self.incomplete = False
-        self.failure: dict[str, Any] | None = None
-        self.landing: list[landing.Candidate] = []
-        # Where the read is, for the log line when the deadline cuts it.
-        self.phase = "waiting for a slot"
-
-
 async def _read_dashboard_repo(
-    read: _DashboardRepo, status: str | None, include_inactive: bool
+    read: DashboardRepo, status: str | None, include_inactive: bool
 ) -> None:
     """Read one repository's requirements listing for get_dashboard into *read*.
 
@@ -1991,37 +1996,20 @@ async def _read_dashboard_repo(
 
         requirements: list[dict[str, Any]] = []
         repo_candidates: list[groups.Candidate] = []
-        seen_ids: set[str] = set()
         pending: _Pending = []
         landing_candidates: list[landing.Candidate] = []
-        for path, (content, pr_info) in copies.items():
-            post = frontmatter.loads(content)
-            req_id = _requirement_id(path, post)
-            if pr_info is not None and req_id in seen_ids:
+        for req in _requirement_entries(copies):
+            read.status_counts[req.status] += 1
+            if status is not None and req.status != status:
                 continue
-            seen_ids.add(req_id)
-            req_status = canonical_status(post.get("status", ""))
-            read.status_counts[req_status] += 1
-            if status is not None and req_status != status:
+            item = req.build()
+            repo_candidates.append(groups.Candidate(repo_name, item.entry, item.numbers))
+            if status is None and not include_inactive and req.status in INACTIVE_STATUSES:
                 continue
-            numbers = linked_issue_numbers(post)
-            pr = _pr_field(pr_info)
-            entry = {
-                "id": req_id,
-                "title": post["title"],
-                "status": req_status,
-                "github_issue": post.get("github_issue"),
-                "pr": pr,
-                "warning": _entry_warning(pr, numbers),
-                **_inactive_fields(post),
-            }
-            repo_candidates.append(groups.Candidate(repo_name, entry, numbers))
-            if status is None and not include_inactive and req_status in INACTIVE_STATUSES:
-                continue
-            requirements.append(entry)
-            pending.append((entry, numbers, pr is not None))
-            if pr is None:
-                landing_candidates.append(landing.Candidate(path, content, entry))
+            requirements.append(item.entry)
+            pending.append((item.entry, item.numbers, item.entry["pr"] is not None))
+            if item.landing_candidate is not None:
+                landing_candidates.append(item.landing_candidate)
 
         await _attach_derived(repo_name, pending)
         repo_entry: dict[str, Any] = {
@@ -2043,7 +2031,7 @@ async def _read_dashboard_repo(
             read.failure = {"repo": repo_name, "cause": github.failure_from_exception(exc)}
 
 
-async def _announce_dashboard_landings(read: _DashboardRepo) -> None:
+async def _announce_dashboard_landings(read: DashboardRepo) -> None:
     """Announce the requirements *read* found landed, without ever costing it its listing.
 
     A status filter narrows the candidates, which loses nothing: an unconsidered
@@ -2059,7 +2047,7 @@ async def _announce_dashboard_landings(read: _DashboardRepo) -> None:
 
 
 async def _read_dashboard_spec_changes(
-    read: _DashboardRepo, repo_entry: dict[str, Any], status: str | None, include_inactive: bool
+    read: DashboardRepo, repo_entry: dict[str, Any], status: str | None, include_inactive: bool
 ) -> None:
     """Read the spec changes of a repository already listed as *repo_entry* into it and
     *read*, for get_dashboard."""
@@ -2251,8 +2239,8 @@ async def get_dashboard(
     }
     limit = asyncio.Semaphore(_DASHBOARD_CONCURRENCY)
 
-    async def read_one(repo_name: str) -> _DashboardRepo:
-        read = _DashboardRepo(repo_name, repo_name in auto_merge_unavailable)
+    async def read_one(repo_name: str) -> DashboardRepo:
+        read = DashboardRepo(repo_name, repo_name in auto_merge_unavailable)
         try:
             # Outside the semaphore, so a repo still waiting for a slot is cut too. The
             # slot bounds the listing's file reads; it is freed before the landing
@@ -2301,80 +2289,14 @@ async def get_dashboard(
             read_audits(),
             waiting_on_author(registered, deadline),
         )
-    aggregated: list[dict[str, Any]] = []
-    all_candidates: list[groups.Candidate] = []
-    status_counts: Counter[str] = Counter()
-    spec_change_counts: Counter[str] = Counter()
-    spec_gaps: dict[str, dict[str, int]] = {}
-    lachesis_faults: list[dict[str, Any]] = []
-    incomplete_repos: list[str] = []
-    failed_repos: list[dict[str, Any]] = []
-    for read in reads:
-        status_counts.update(read.status_counts)
-        spec_change_counts.update(read.spec_change_counts)
-        all_candidates.extend(read.candidates)
-        if read.entry is not None:
-            audited = audits.get(read.repo)
-            read.entry["audits"] = audited["audits"] if audited else None
-            read.entry["capabilities"] = audited["capabilities"] if audited else None
-            aggregated.append(read.entry)
-        if read.spec_gaps is not None:
-            spec_gaps[read.repo] = read.spec_gaps
-        lachesis_faults.extend(read.faults)
-        if read.incomplete:
-            incomplete_repos.append(read.repo)
-        if read.failure is not None:
-            failed_repos.append(read.failure)
-    lachesis_faults.extend(_merge_setup_faults(repos))
-    status_counts_out = dict(status_counts)
-    spec_change_counts_out = dict(spec_change_counts)
-
-    total = sum(status_counts.values()) + sum(spec_change_counts.values())
-    unlinked_count = sum(
-        1
-        for repo_entry in aggregated
-        for req in repo_entry["requirements"]
-        if not req["derived"]["linked_issues"]
+    return dashboard.summarize(
+        reads,
+        audits,
+        waiting,
+        _merge_setup_faults(repos),
+        now=datetime.now(UTC),
+        stale_after_days=stale_after_days,
     )
-    unavailable: dict[str, list[str]] = {}
-    for listing in aggregated:
-        for unit in (*listing["requirements"], *listing["spec_changes"]):
-            if unit["derived"]["source"] == "unavailable":
-                unavailable.setdefault(listing["repo"], []).append(
-                    unit["derived"]["unavailable_cause"]
-                )
-    grouped = groups.group_requirements(
-        all_candidates, now=datetime.now(UTC), stale_after_days=stale_after_days
-    )
-    listed = {listing["repo"] for listing in aggregated}
-    waiting_issues = [issue for issue in waiting.issues if issue["repo"] in listed]
-    incomplete_repos.extend((set(waiting.unreadable) & listed) - set(incomplete_repos))
-    return {
-        "repos": aggregated,
-        "waiting_on_author": waiting_issues,
-        "lachesis_faults": lachesis_faults,
-        "groups": grouped,
-        "summary": {
-            "waiting_on_author_count": len(waiting_issues),
-            "lachesis_fault_count": len(lachesis_faults),
-            "total": total,
-            "by_status": status_counts_out,
-            "spec_changes_by_status": spec_change_counts_out,
-            "spec_gaps": spec_gaps,
-            "unlinked_count": unlinked_count,
-            "unavailable_count": sum(len(causes) for causes in unavailable.values()),
-            "unavailable_repos": [
-                {"repo": repo_name, "count": len(causes), "causes": sorted(set(causes))}
-                for repo_name, causes in sorted(unavailable.items())
-            ],
-            "awaiting_merge_count": len(grouped["awaiting_merge"]),
-            "groups": {name: len(grouped[name]) for name in groups.GROUP_NAMES},
-            "incomplete_repos": sorted(incomplete_repos),
-            "failed_repos": sorted(failed_repos, key=lambda entry: entry["repo"]),
-            "lower_bound": bool(incomplete_repos or failed_repos),
-            "stale_after_days": stale_after_days,
-        },
-    }
 
 
 async def get_github_issue(repo: str, issue_number: int) -> dict[str, Any]:

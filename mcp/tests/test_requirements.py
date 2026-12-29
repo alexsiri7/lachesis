@@ -17,6 +17,7 @@ from pytest_httpx import HTTPXMock
 
 from auth import current_db_user_id
 from backlog_rules import sprint_start
+from dashboard import DashboardRepo
 from settings import settings
 from spec_reference import SpecReference, append_reference
 from tools.requirements import (
@@ -4974,6 +4975,23 @@ async def test_list_requirements_omits_cancelled_by_default(httpx_mock: HTTPXMoc
     assert await list_requirements("owner/repo") == []
 
 
+async def test_list_requirements_skips_untitled_inactive_requirement(
+    httpx_mock: HTTPXMock,
+) -> None:
+    """A filtered-out inactive requirement with no title does not break the active listing."""
+    untitled_cancelled = _CANCELLED_MD.replace('id: "001"', 'id: "002"').replace(
+        'title: "User authentication"\n', ""
+    )
+    httpx_mock.add_response(json=_TWO_FILES_RESP)
+    httpx_mock.add_response(json=_make_file_response(_SAMPLE_MD, "sha1"))
+    httpx_mock.add_response(json=_make_second_file_response(untitled_cancelled, "sha2"))
+    httpx_mock.add_response(json=[])  # list_lachesis_prs → no PRs
+
+    result = await list_requirements("owner/repo")
+
+    assert [r["id"] for r in result] == ["001"]
+
+
 async def test_list_requirements_includes_cancelled_on_request(httpx_mock: HTTPXMock) -> None:
     """include_inactive returns the cancelled requirement, carrying its reason."""
     httpx_mock.add_response(json=_LIST_RESP)
@@ -5041,6 +5059,52 @@ async def test_get_dashboard_status_filter_overrides_the_exclusion(
     requirements = result["repos"][0]["requirements"]
     assert [r["id"] for r in requirements] == ["002"]
     assert requirements[0]["reason"] == "Auth moved to the platform team"
+
+
+def _mock_untitled_done_dashboard(httpx_mock: HTTPXMock) -> None:
+    """One active planned requirement and one untitled done requirement in one repo."""
+    untitled_done = (
+        _SAMPLE_MD.replace('id: "001"', 'id: "002"')
+        .replace('title: "User authentication"\n', "")
+        .replace('status: "planned"', 'status: "done"')
+    )
+    httpx_mock.add_response(json=_TWO_FILES_RESP)
+    httpx_mock.add_response(json=_make_file_response(_SAMPLE_MD, "sha1"))
+    httpx_mock.add_response(json=_make_second_file_response(untitled_done, "sha2"))
+    httpx_mock.add_response(json=[])  # list_lachesis_prs → no PRs
+
+
+async def test_get_dashboard_status_filter_skips_untitled_requirement_and_counts_it(
+    httpx_mock: HTTPXMock, set_db_user_id: None
+) -> None:
+    """A requirement filtered out by status is counted even without a title, without failing."""
+    with patch(
+        "tools.requirements.db.list_repos",
+        return_value=[{"repo_name": "owner/repo"}],
+    ):
+        _mock_untitled_done_dashboard(httpx_mock)
+        result = await get_dashboard(status="planned")
+
+    assert [r["id"] for r in result["repos"][0]["requirements"]] == ["001"]
+    assert result["summary"]["failed_repos"] == []
+    assert result["summary"]["by_status"] == {"planned": 1, "done": 1}
+    assert result["summary"]["total"] == 2
+
+
+async def test_get_dashboard_unfiltered_counts_untitled_requirement_before_failing(
+    httpx_mock: HTTPXMock, set_db_user_id: None
+) -> None:
+    """An unfiltered dashboard still tallies an untitled file's status before failing the repo."""
+    with patch(
+        "tools.requirements.db.list_repos",
+        return_value=[{"repo_name": "owner/repo"}],
+    ):
+        _mock_untitled_done_dashboard(httpx_mock)
+        result = await get_dashboard()
+
+    assert result["summary"]["failed_repos"] == [{"repo": "owner/repo", "cause": "transient"}]
+    assert result["summary"]["by_status"] == {"planned": 1, "done": 1}
+    assert result["summary"]["total"] == 2
 
 
 # ---------------------------------------------------------------------------
@@ -5682,13 +5746,9 @@ async def test_get_dashboard_reads_repos_concurrently_and_lists_them_in_order(
     """Repos are read at the same time, so a dozen do not outlast the client's timeout."""
     import asyncio
 
-    from tools import requirements as req_tools
-
     second_started = asyncio.Event()
 
-    async def read(
-        read: req_tools._DashboardRepo, status: str | None, include_inactive: bool
-    ) -> None:
+    async def read(read: DashboardRepo, status: str | None, include_inactive: bool) -> None:
         if read.repo == "owner/first":
             # Read one after another, the second repo would never start.
             await asyncio.wait_for(second_started.wait(), timeout=2)
@@ -5717,11 +5777,7 @@ async def _dashboard_with_a_slow_repo(*, listed_before_hanging: bool) -> dict:
     """get_dashboard over owner/fast and owner/slow, whose read never finishes."""
     import asyncio
 
-    from tools import requirements as req_tools
-
-    async def read(
-        read: req_tools._DashboardRepo, status: str | None, include_inactive: bool
-    ) -> None:
+    async def read(read: DashboardRepo, status: str | None, include_inactive: bool) -> None:
         if read.repo == "owner/slow" and not listed_before_hanging:
             await asyncio.Event().wait()
         read.entry = {"repo": read.repo, "requirements": [], "spec_changes": []}
@@ -5748,15 +5804,12 @@ async def test_get_dashboard_frees_a_repos_slot_once_it_is_listed(
     set_db_user_id: None,
 ) -> None:
     """A repo still reading its spec changes never keeps another from being listed."""
-    from tools import requirements as req_tools
 
-    async def read(
-        read: req_tools._DashboardRepo, status: str | None, include_inactive: bool
-    ) -> None:
+    async def read(read: DashboardRepo, status: str | None, include_inactive: bool) -> None:
         read.entry = {"repo": read.repo, "requirements": [], "spec_changes": []}
 
     async def read_spec_changes(
-        read: req_tools._DashboardRepo,
+        read: DashboardRepo,
         repo_entry: dict,
         status: str | None,
         include_inactive: bool,
@@ -5824,9 +5877,7 @@ async def test_get_dashboard_lists_each_repo_once(set_db_user_id: None) -> None:
     """The audit history and the spec changes share one listing of a repository."""
     from tools import requirements as req_tools
 
-    async def read(
-        read: req_tools._DashboardRepo, status: str | None, include_inactive: bool
-    ) -> None:
+    async def read(read: DashboardRepo, status: str | None, include_inactive: bool) -> None:
         read.entry = {"repo": read.repo, "requirements": [], "spec_changes": []}
 
     async def audit_history(user_id: str) -> dict:
