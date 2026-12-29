@@ -15,6 +15,7 @@ from typing import Literal, TypedDict
 import frontmatter
 
 import proved
+from backlog_rules import IN_PROGRESS_LABEL
 from status import INACTIVE_STATUSES, canonical_status
 
 DerivedStatus = Literal["idea", "in-progress", "done"]
@@ -35,8 +36,6 @@ PROGRESS_RANK: dict[str, int] = {
 FAILING_CONCLUSIONS: frozenset[str] = frozenset(
     {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"}
 )
-
-_IN_PROGRESS_LABEL = "archon:in-progress"
 
 _ISSUES_SECTION = re.compile(r"^## Issues\b[^\n]*\n(?:(?!^## )[^\n]*\n?)*", re.MULTILINE)
 _ISSUE_BULLET = re.compile(r"^\s*[-*]\s*#(\d+)\b")
@@ -310,7 +309,7 @@ def derive(
     elif (
         closed
         or any(issue["pulls"] for issue in issues)
-        or any(_IN_PROGRESS_LABEL in issue["labels"] for issue in issues)
+        or any(IN_PROGRESS_LABEL in issue["labels"] for issue in issues)
     ):
         status = "in-progress"
     else:
