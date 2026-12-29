@@ -29,10 +29,10 @@ def is_production_deployment(deployment: Mapping[str, Any]) -> bool:
 
 
 def production_deployments(
-    deployments: Sequence[Mapping[str, Any]], *, limit: int = DEPLOYMENT_SCAN_LIMIT
+    deployments: Sequence[Mapping[str, Any]],
 ) -> list[Mapping[str, Any]]:
-    """Return up to *limit* production deployments from *deployments*, preserving order."""
-    return [d for d in deployments if is_production_deployment(d)][:limit]
+    """Return up to ``DEPLOYMENT_SCAN_LIMIT`` production deployments, preserving order."""
+    return [d for d in deployments if is_production_deployment(d)][:DEPLOYMENT_SCAN_LIMIT]
 
 
 def single_deployment_verdict(statuses: Sequence[Mapping[str, Any]]) -> DeploymentVerdict:

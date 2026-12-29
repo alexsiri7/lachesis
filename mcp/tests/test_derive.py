@@ -667,12 +667,13 @@ def test_combine_landing_evidence_ignores_untrusted_comment_and_unmerged_named_p
             {"author_association": "COLLABORATOR", "body": "**PR**: #1008"},
         ]
     }
+    named = {n: named_pulls(n, c) for n, c in comments.items()}
     pulls = {
         384: _pull(384, state="MERGED", merged=True),
         1008: _pull(1008, state="CLOSED", merged=False),
     }
 
-    resolved = combine_landing_evidence(facts, absent=[], comments=comments, pulls=pulls)
+    resolved = combine_landing_evidence(facts, absent=[], named=named, pulls=pulls)
 
     assert resolved[42]["pulls"] == []
     assert not landed(resolved[42])
@@ -683,12 +684,13 @@ def test_combine_landing_evidence_attaches_merged_named_pull_and_pr_stand_in() -
     comments: dict[int, list[CommentFacts]] = {
         42: [{"author_association": "OWNER", "body": "Delivered in #384"}]
     }
+    named = {n: named_pulls(n, c) for n, c in comments.items()}
     pulls = {
         21: _pull(21, state="MERGED", merged=True, merged_at="2026-08-30T10:00:00Z"),
         384: _pull(384, state="MERGED", merged=True, merge_commit="sha384"),
     }
 
-    resolved = combine_landing_evidence(facts, absent=[21], comments=comments, pulls=pulls)
+    resolved = combine_landing_evidence(facts, absent=[21], named=named, pulls=pulls)
 
     assert [pull["number"] for pull in resolved[42]["pulls"]] == [384]
     assert resolved[21]["state"] == "CLOSED"
@@ -700,17 +702,20 @@ def test_combine_landing_evidence_leaves_out_issue_with_unread_comments_or_unrea
         _issue(1, state="CLOSED"),
         _issue(2, state="CLOSED"),
         _issue(3, state="CLOSED"),
+        _issue(4, state="CLOSED"),
     )
     comments: dict[int, list[CommentFacts]] = {
         2: [{"author_association": "OWNER", "body": "Done in #999"}],
         3: [{"author_association": "OWNER", "body": "Done in #384 and #999"}],
+        4: [{"author_association": "NONE", "body": "Done in #384"}],
     }
+    named = {n: named_pulls(n, c) for n, c in comments.items()}
     pulls = {384: _pull(384, state="MERGED", merged=True)}
 
     resolved = combine_landing_evidence(
         facts,
         absent=[],
-        comments=comments,
+        named=named,
         pulls=pulls,
         unread_pulls={999},
     )
@@ -718,3 +723,4 @@ def test_combine_landing_evidence_leaves_out_issue_with_unread_comments_or_unrea
     assert 1 not in resolved
     assert 2 not in resolved
     assert [pull["number"] for pull in resolved[3]["pulls"]] == [384]
+    assert 4 in resolved and resolved[4]["pulls"] == []

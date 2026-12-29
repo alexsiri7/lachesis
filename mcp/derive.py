@@ -208,23 +208,21 @@ def combine_landing_evidence(
     facts: Mapping[int, IssueFacts],
     *,
     absent: Sequence[int],
-    comments: Mapping[int, Sequence[CommentFacts]],
+    named: Mapping[int, Sequence[int]],
     pulls: Mapping[int, PullFacts],
     unread_pulls: AbstractSet[int] = frozenset(),
 ) -> dict[int, IssueFacts]:
-    """Combine initial issue *facts* with read *comments* and *pulls*.
+    """Combine initial issue *facts* with *named* pull mentions and *pulls*.
 
-    Pull requests standing in for *absent* numbers are added as issue facts,
-    merged pull requests named in trusted comments are attached to their closed
-    issues, and unlanded closed issues whose comments or named pull requests
-    went unread are withdrawn so they do not read as closed without a merge.
+    *named* maps each issue whose comments were read to the pull request numbers
+    its trusted comments named (``[]`` when none were named).  Pull requests
+    standing in for *absent* numbers are added as issue facts, merged pull
+    requests named in *named* are attached to their closed issues, and
+    unlanded closed issues absent from *named* (unread comments) or naming an
+    unread pull request are withdrawn so they do not read as closed without a
+    merge.
     """
     unlanded = issues_needing_evidence(facts)
-    named = {
-        number: mentions
-        for number, issue_comments in comments.items()
-        if (mentions := named_pulls(number, issue_comments))
-    }
     resolved: dict[int, IssueFacts] = {
         number: {**issue, "pulls": list(issue["pulls"])} for number, issue in facts.items()
     }
@@ -232,19 +230,17 @@ def combine_landing_evidence(
         if number in pulls:
             resolved[number] = issue_from_pull(pulls[number])
     for number, mentions in named.items():
-        if number not in resolved:
-            continue
         linked = {pull["number"] for pull in resolved[number]["pulls"]}
         resolved[number]["pulls"].extend(
             pulls[m] for m in mentions if m in pulls and pulls[m]["merged"] and m not in linked
         )
-    unsettled = [n for n in unlanded if n not in comments] + [
+    unsettled = [n for n in unlanded if n not in named] + [
         n
         for n, mentions in named.items()
-        if n in resolved and not landed(resolved[n]) and unread_pulls.intersection(mentions)
+        if not landed(resolved[n]) and unread_pulls.intersection(mentions)
     ]
     for number in unsettled:
-        resolved.pop(number, None)
+        del resolved[number]
     return resolved
 
 

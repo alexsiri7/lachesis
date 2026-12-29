@@ -1703,11 +1703,9 @@ async def get_issue_activity(repo: str, numbers: list[int]) -> IssueActivity:
             )
             if comments_failure is not None:
                 failure = _worse(failure, comments_failure)
-        comments = {number: _normalize_comments(node) for number, node in commented.items()}
         named = {
-            number: mentions
-            for number, issue_comments in comments.items()
-            if (mentions := named_pulls(number, issue_comments))
+            number: named_pulls(number, _normalize_comments(node))
+            for number, node in commented.items()
         }
 
         lookup = evidence_pull_numbers(absent, named, facts)
@@ -1726,7 +1724,7 @@ async def get_issue_activity(repo: str, numbers: list[int]) -> IssueActivity:
         "facts": combine_landing_evidence(
             facts,
             absent=absent,
-            comments=comments,
+            named=named,
             pulls=pulls,
             unread_pulls=unread,
         ),
