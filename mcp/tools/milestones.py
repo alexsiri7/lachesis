@@ -14,6 +14,7 @@ import due_work
 import github
 import notify
 from backlog_rules import is_started
+from budget_gate import hold_reason, over_pace
 from derive import landed
 from spec_reference import SpecReference
 
@@ -550,10 +551,7 @@ async def next_milestone_review(
     With a sprint *budget*, reviews are drawn as issues other than security work are: only
     within pace, and only when the estimate fits the budget left.
     """
-    # sprints imports this module, so it cannot be imported at the top.
-    from .sprints import fits
-
-    if budget is not None and budget["within_pace"] is False:
+    if over_pace(budget):
         return None
     history = await review_history(user_id)
     busy = set(history["in_progress"])
@@ -562,7 +560,7 @@ async def next_milestone_review(
             continue
         if repo is not None and review["repo"] != repo:
             continue
-        if budget is not None and not fits(review["estimate_tokens"], budget["left_tokens"]):
+        if hold_reason(budget, review["estimate_tokens"]) is not None:
             continue
         return review
     return None

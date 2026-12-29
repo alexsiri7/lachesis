@@ -14,6 +14,7 @@ import db
 import due_work
 import github
 from backlog_rules import NEEDS_AUTHOR_LABEL, SECURITY_LABEL
+from budget_gate import hold_reason, over_pace
 from spec_reference import SpecReference, append_reference
 
 from .estimates import estimate_audit
@@ -212,10 +213,7 @@ async def next_audit(
     drawn as issues other than security work are: only within pace, and only when the
     estimate fits the budget left.
     """
-    # sprints imports this module, so it cannot be imported at the top.
-    from .sprints import fits
-
-    if budget is not None and budget["within_pace"] is False:
+    if over_pace(budget):
         return None
     history = await audit_history(user_id)
     busy = {entry["repo"] for entry in history["repos"] if entry["open_audit"] is not None}
@@ -224,7 +222,7 @@ async def next_audit(
             continue
         if audit["repo"] in busy:
             continue
-        if budget is not None and not fits(audit["estimate_tokens"], budget["left_tokens"]):
+        if hold_reason(budget, audit["estimate_tokens"]) is not None:
             continue
         return {**audit, "model": history["model"]}
     return None
