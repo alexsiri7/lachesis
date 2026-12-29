@@ -2243,6 +2243,19 @@ async def test_get_production_deployment_reports_success_past_an_unreadable_sibl
     }
 
 
+async def test_get_production_deployment_stops_reading_statuses_at_first_success(
+    httpx_mock: HTTPXMock,
+) -> None:
+    httpx_mock.add_response(url=_DEPLOYMENTS_URL, json=[_deployment(1), _deployment(2)])
+    httpx_mock.add_response(url=_statuses_url(1), json=[{"state": "success", "log_url": "u"}])
+
+    assert await get_production_deployment("owner/repo", "abc123") == {
+        "state": "success",
+        "url": "u",
+    }
+    assert len(httpx_mock.get_requests()) == 2
+
+
 async def test_get_production_deployment_returns_none_on_error(httpx_mock: HTTPXMock) -> None:
     """Degrades rather than raising: a caller deciding on a claim must make none."""
     httpx_mock.add_response(url=_DEPLOYMENTS_URL, status_code=500)

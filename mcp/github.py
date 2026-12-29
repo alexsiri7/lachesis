@@ -13,12 +13,29 @@ import re
 import ssl
 import weakref
 from collections.abc import Callable, Iterator
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, TypedDict, cast
 from urllib.parse import quote
 
 import httpx
 
-from derive import ActivityFailure, BlockerFacts, CheckFacts, IssueFacts, PullFacts, landed
+from deployments import (
+    DeploymentVerdict,
+    deployment_verdict,
+    production_deployments,
+    single_deployment_verdict,
+)
+from derive import (
+    ActivityFailure,
+    BlockerFacts,
+    CheckFacts,
+    CommentFacts,
+    IssueFacts,
+    PullFacts,
+    combine_landing_evidence,
+    evidence_pull_numbers,
+    issues_needing_evidence,
+    named_pulls,
+)
 from settings import settings
 from vocabulary import IssueSummary
 
@@ -1474,40 +1491,14 @@ def _normalize_issue(issue: dict[str, Any]) -> IssueFacts:
     }
 
 
-_TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-
-_PULL_MENTION = re.compile(r"(?<![\w/])#(\d+)\b")
-
-
-def _named_pulls(node: dict[str, Any]) -> list[int]:
-    """Return the numbers an issue's trusted comments name, other than its own.
-
-    Only people with write access are trusted: they could close the issue or
-    mark its requirement done by hand anyway, whereas anyone can comment.
-    """
-    named = {
-        int(match)
+def _normalize_comments(node: dict[str, Any]) -> list[CommentFacts]:
+    return [
+        {
+            "author_association": comment.get("authorAssociation"),
+            "body": comment.get("body") or "",
+        }
         for comment in _nodes(node, "comments")
-        if comment.get("authorAssociation") in _TRUSTED_ASSOCIATIONS
-        for match in _PULL_MENTION.findall(comment.get("body") or "")
-    }
-    named.discard(node["number"])
-    return sorted(named)
-
-
-def _issue_from_pull(pull: PullFacts) -> IssueFacts:
-    """Stand *pull* in for an issue: a requirement that recorded a pull request's
-    number in place of an issue's is tracking that pull request."""
-    return {
-        "number": pull["number"],
-        "state": "OPEN" if pull["state"] == "OPEN" else "CLOSED",
-        "updated_at": pull["updated_at"],
-        "labels": [],
-        "closed_by_commit": False,
-        "closed_at": pull["merged_at"],
-        "blocked_by": [],
-        "pulls": [pull],
-    }
+    ]
 
 
 _NODE_ALIAS = re.compile(r"[icp]\d+")
@@ -1704,9 +1695,7 @@ async def get_issue_activity(repo: str, numbers: list[int]) -> IssueActivity:
     async with _client() as http:
         issues, absent, failure = await _read_numbers(http, repo, numbers, _issue_activity_query)
         facts = {number: _normalize_issue(node) for number, node in issues.items()}
-        unlanded = [
-            n for n, issue in facts.items() if issue["state"] == "CLOSED" and not landed(issue)
-        ]
+        unlanded = issues_needing_evidence(facts)
         commented: dict[int, dict[str, Any]] = {}
         if unlanded and failure in (None, "transient"):
             commented, _, comments_failure = await _read_numbers(
@@ -1714,9 +1703,14 @@ async def get_issue_activity(repo: str, numbers: list[int]) -> IssueActivity:
             )
             if comments_failure is not None:
                 failure = _worse(failure, comments_failure)
-        named = {n: mentions for n, node in commented.items() if (mentions := _named_pulls(node))}
+        comments = {number: _normalize_comments(node) for number, node in commented.items()}
+        named = {
+            number: mentions
+            for number, issue_comments in comments.items()
+            if (mentions := named_pulls(number, issue_comments))
+        }
 
-        lookup = sorted((set(absent) | {m for ms in named.values() for m in ms}) - set(facts))
+        lookup = evidence_pull_numbers(absent, named, facts)
         found: dict[int, dict[str, Any]] = {}
         unread = set(lookup)
         if lookup and failure in (None, "transient"):
@@ -1728,20 +1722,16 @@ async def get_issue_activity(repo: str, numbers: list[int]) -> IssueActivity:
                 failure = _worse(failure, pulls_failure)
 
     pulls = {number: _normalize_pull(node) for number, node in found.items()}
-    for number in absent:
-        if number in pulls:
-            facts[number] = _issue_from_pull(pulls[number])
-    for number, mentions in named.items():
-        linked = {pull["number"] for pull in facts[number]["pulls"]}
-        facts[number]["pulls"].extend(
-            pulls[m] for m in mentions if m in pulls and pulls[m]["merged"] and m not in linked
-        )
-    unsettled = [n for n in unlanded if n not in commented] + [
-        n for n, mentions in named.items() if not landed(facts[n]) and unread.intersection(mentions)
-    ]
-    for number in unsettled:
-        del facts[number]
-    return {"facts": facts, "failure": failure}
+    return {
+        "facts": combine_landing_evidence(
+            facts,
+            absent=absent,
+            comments=comments,
+            pulls=pulls,
+            unread_pulls=unread,
+        ),
+        "failure": failure,
+    }
 
 
 _WAITING_QUERY = """
@@ -1827,41 +1817,15 @@ async def list_waiting_issues(repo: str, label: str) -> list[WaitingIssue]:
 
 
 _DEPLOYMENT_PAGE_SIZE = 100
-_DEPLOYMENT_SCAN_LIMIT = 5
 _STATUS_SCAN_LIMIT = 10
-_TERMINAL_STATES = frozenset({"success", "failure", "error"})
-
-DeploymentState = Literal["success", "failure", "pending"]
-
-
-class DeploymentVerdict(TypedDict):
-    """What the production deployments for one commit currently say."""
-
-    state: DeploymentState
-    url: str | None
 
 
 async def get_production_deployment(repo: str, sha: str) -> DeploymentVerdict | None:
     """Return what production says about *sha*, or ``None`` when it says nothing yet.
 
-    Only deployments GitHub marks ``production_environment`` and whose task is a
-    deploy are considered, so a pull request preview is never announced as
-    production.  A success anywhere among them wins over a sibling failure:
-    burning a requirement's single notification on a deployment that was retried
-    successfully is the worse mistake, and a state that is still moving reports
-    ``pending`` so the next read can decide instead.
-
-    ``inactive`` statuses are skipped rather than read as an outcome.  GitHub
-    appends one to a deployment whenever a later deployment supersedes it, so
-    the newest status of a deployment that succeeded hours ago is routinely
-    ``inactive`` — reading it as "still moving" would leave a landed
-    requirement owed a notification indefinitely.
-
-    Like :func:`get_issue_activity` this degrades rather than raises: a caller
-    here is deciding whether to make a claim, and an unreadable GitHub means it
-    must make none.  That extends to a sibling deployment whose statuses could
-    not be read: a ``failure`` computed without it could be contradicted by the
-    retry it was hiding, so the whole answer is withheld instead.
+    Degrades to ``None`` rather than raising when GitHub cannot be read; the
+    production-deploy filter and status-list reduction live in :mod:`deployments`,
+    and status reads stop at the first success.
     """
     try:
         async with _client() as http:
@@ -1879,11 +1843,7 @@ async def get_production_deployment(repo: str, sha: str) -> DeploymentVerdict | 
                 )
                 return None
             deployments = resp.json()
-            production = [
-                d
-                for d in deployments
-                if d.get("production_environment") and d.get("task") == "deploy"
-            ]
+            production = production_deployments(deployments)
             if not production:
                 if deployments:
                     logger.info(
@@ -1895,9 +1855,8 @@ async def get_production_deployment(repo: str, sha: str) -> DeploymentVerdict | 
                     )
                 return None
 
-            verdict: DeploymentVerdict | None = None
-            unreadable = False
-            for deployment in production[:_DEPLOYMENT_SCAN_LIMIT]:
+            status_lists: list[list[dict[str, Any]] | None] = []
+            for deployment in production:
                 status_resp = await http.get(
                     f"{_BASE_URL}/repos/{repo}/deployments/{deployment['id']}/statuses",
                     headers=_headers(),
@@ -1910,22 +1869,12 @@ async def get_production_deployment(repo: str, sha: str) -> DeploymentVerdict | 
                         deployment["id"],
                         status_resp.status_code,
                     )
-                    unreadable = True
+                    status_lists.append(None)
                     continue
-                outcome = next(
-                    (s for s in status_resp.json() if s.get("state") in _TERMINAL_STATES),
-                    None,
-                )
-                if outcome is None:
-                    if verdict is None:
-                        verdict = {"state": "pending", "url": None}
-                    continue
-                url = outcome.get("log_url") or outcome.get("target_url")
-                if outcome["state"] == "success":
-                    return {"state": "success", "url": url}
-                verdict = {"state": "failure", "url": url}
-            if unreadable:
-                return None
+                statuses = status_resp.json()
+                status_lists.append(statuses)
+                if single_deployment_verdict(statuses)["state"] == "success":
+                    break
     except Exception:
         logger.warning(
             "github.get_production_deployment could not read repo=%s sha=%s",
@@ -1935,7 +1884,7 @@ async def get_production_deployment(repo: str, sha: str) -> DeploymentVerdict | 
         )
         return None
 
-    return verdict
+    return deployment_verdict(status_lists)
 
 
 SCENARIO_RESULTS_CHECK = "scenario-results"

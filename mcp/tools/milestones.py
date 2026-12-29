@@ -14,6 +14,7 @@ import due_work
 import github
 import notify
 from backlog_rules import is_started
+from deployments import DeploymentVerdict
 from derive import landed
 from spec_reference import SpecReference
 
@@ -44,7 +45,7 @@ class Derivation(NamedTuple):
     state: db.MilestoneState
     conclusive: bool
     last_merge: str | None
-    deployment: github.DeploymentVerdict | None
+    deployment: DeploymentVerdict | None
 
 
 def _closed_out(entry: dict[str, Any]) -> bool:

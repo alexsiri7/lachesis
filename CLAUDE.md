@@ -40,6 +40,8 @@ mcp/               FastMCP app (mirrors kindred/mcp/)
   bin/rules        Built from proved/, with its checksum beside it
   backlog_rules.py The rules that order the backlog (tiers, ageing, tie-breaks, the sprint calendar), on plain data; tools/requirements.py reads what they need
   dashboard.py     Summarises the dashboard's concurrent repository reads, audit histories, waiting issues and setup faults on plain data
+  deployments.py   Production deployment filter and status-list reduction to a deployment verdict on plain data
+  derive.py        Derives requirement and spec-change status from linked issues and pull requests, including the landing-evidence rules (trusted comments, PR stand-ins, unsettled issues)
   landing.py       Detects landed requirements and spec changes on read, and fires their notification
   due_work.py      Pure derivation of which audits and milestone reviews are due, in priority order, and which reviews are in progress
   vocabulary.py    Shared audit kinds, model-name predicates, and GitHub issue summary type
