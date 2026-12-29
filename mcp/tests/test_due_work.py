@@ -203,18 +203,6 @@ def test_derive_audit_history_respects_capabilities_and_north_star_directly() ->
     assert by_kind["tests"]["capability"] == "billing"
 
 
-def test_derive_audit_history_keeps_duplicate_repo_rows() -> None:
-    reads = [
-        ("owner/a", ([], [], False)),
-        ("owner/a", ([], [], False)),
-    ]
-
-    history = due_work.derive_audit_history(reads, [], "claude", _estimates(), NOW)
-
-    assert [entry["repo"] for entry in history["repos"]] == ["owner/a", "owner/a"]
-    assert len(history["due"]) == 10
-
-
 async def test_audit_history_preserves_duplicate_registered_rows() -> None:
     registered = [
         {"repo_name": "https://github.com/owner/a"},
