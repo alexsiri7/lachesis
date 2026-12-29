@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from budget_gate import fits, hold_reason, over_pace
+from budget_gate import fits, hold_reason
 
 
 def _budget(left_tokens: int, *, within_pace: bool | None = True) -> dict[str, int | bool | None]:
@@ -31,25 +31,6 @@ def _budget(left_tokens: int, *, within_pace: bool | None = True) -> dict[str, i
 )
 def test_fits(estimate: int | None, left_tokens: int, expected: bool) -> None:
     assert fits(estimate, left_tokens) is expected
-
-
-# ---------------------------------------------------------------------------
-# over_pace
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("budget", "expected"),
-    [
-        (None, False),
-        (_budget(100, within_pace=True), False),
-        (_budget(100, within_pace=None), False),
-        (_budget(100, within_pace=False), True),
-        (_budget(0, within_pace=False), True),
-    ],
-)
-def test_over_pace(budget: dict[str, int | bool | None] | None, expected: bool) -> None:
-    assert over_pace(budget) is expected
 
 
 # ---------------------------------------------------------------------------
