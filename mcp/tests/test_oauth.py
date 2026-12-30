@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -144,6 +145,10 @@ def app() -> object:
     return _app
 
 
+_BROWSER = "approving-browser"
+_COOKIES = {"lachesis_oauth_flow": _BROWSER}
+
+
 @pytest.fixture()
 def seeded_session() -> str:
     """Pre-seed a valid OAuth session and return the flow_key."""
@@ -160,6 +165,7 @@ def seeded_session() -> str:
             "code_challenge": "challenge",
             "code_challenge_method": "S256",
             "scope": "mcp",
+            "approved_by": _BROWSER,
         },
     )
     return flow_key
@@ -204,6 +210,7 @@ async def test_callback_failed_exchange_returns_403(
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",
+            cookies=_COOKIES,
             follow_redirects=False,
         ) as client:
             resp = await client.get(f"/oauth/callback?code=badcode&state={seeded_session}")
@@ -222,6 +229,7 @@ async def test_callback_happy_path_redirects(
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",
+            cookies=_COOKIES,
             follow_redirects=False,
         ) as client:
             resp = await client.get(f"/oauth/callback?code=gc&state={seeded_session}")
@@ -323,6 +331,7 @@ async def test_callback_happy_path_stores_lachesis_uid(
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",
+            cookies=_COOKIES,
             follow_redirects=False,
         ) as client:
             resp = await client.get(f"/oauth/callback?code=gc&state={seeded_session}")
@@ -350,6 +359,7 @@ async def test_callback_upsert_failure_is_nonfatal(
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",
+            cookies=_COOKIES,
             follow_redirects=False,
         ) as client:
             resp = await client.get(f"/oauth/callback?code=gc&state={seeded_session}")
@@ -548,5 +558,167 @@ async def test_token_endpoint_refresh_token_grant_missing_token_returns_400(
         resp = await client.post(
             "/oauth/token",
             data={"grant_type": "refresh_token"},
+        )
+    assert resp.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Redirect URIs and the consent page
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "uris",
+    [
+        [],
+        "https://h/cb",
+        ["https://h/cb"] * 6,
+        ["javascript:alert(1)"],
+        ["https://user:pass@h/cb"],
+        ["https://h/cb#fragment"],
+        ["https://evil.example\\.claude.ai/cb"],
+        ["https:///cb"],
+    ],
+)
+async def test_register_refuses_unsafe_redirect_uris(app: object, uris: object) -> None:
+    with patch("oauth._db.upsert_oauth_client") as stored:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.post("/oauth/register", json={"redirect_uris": uris})
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "invalid_redirect_uri"}
+    stored.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "uri, listed, allowed",
+    [
+        ("https://claude.ai/api/mcp/auth_callback", "", True),
+        ("http://127.0.0.1:33418/cb", "claude.ai", True),
+        ("http://evil.example/cb", "", False),
+        ("https://claude.ai/cb", "claude.ai", True),
+        ("https://evil.example/cb", "claude.ai", False),
+    ],
+)
+def test_which_redirect_uris_may_receive_a_code(
+    monkeypatch: pytest.MonkeyPatch, uri: str, listed: str, allowed: bool
+) -> None:
+    monkeypatch.setattr("oauth.settings.oauth_allowed_redirect_hosts", listed)
+    from oauth import _may_receive_code
+
+    assert _may_receive_code(uri) is allowed
+
+
+@pytest.fixture()
+def configured(monkeypatch: pytest.MonkeyPatch):
+    """OAuth configured, with one registered client whose name tries to inject markup."""
+    monkeypatch.setattr("oauth.settings.secret_key", "s3cr3t")
+    monkeypatch.setattr("oauth.settings.google_client_id", "gcid")
+    monkeypatch.setattr("oauth.settings.google_client_secret", "gsecret")
+    monkeypatch.setattr("oauth.settings.mcp_base_url", "http://test")
+    client = {"client_name": "<b>x</b>", "redirect_uris": ["https://client.example/cb?x=1"]}
+    with patch("oauth._db.get_oauth_client", return_value=client):
+        yield
+
+
+def _browser(app: object) -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        transport=ASGITransport(app=app),  # type: ignore[arg-type]
+        base_url="http://test",
+    )
+
+
+async def _consent_form(browser: httpx.AsyncClient) -> tuple[httpx.Response, dict[str, str]]:
+    """Start a flow and open its consent page, returning the page and its form fields."""
+    started = await browser.get(
+        "/oauth/authorize",
+        params={
+            **_AUTHORIZE_PARAMS,
+            "redirect_uri": "https://client.example/cb?x=1",
+            "state": "st",
+        },
+    )
+    assert started.status_code == 302
+    page = await browser.get(started.headers["location"])
+    fields = dict(re.findall(r'name="(flow_key|csrf)" value="([^"]+)"', page.text))
+    return page, {**fields, "decision": "approve"}
+
+
+async def test_consent_page_names_the_client_and_destination(app: object, configured) -> None:
+    async with _browser(app) as browser:
+        page, _ = await _consent_form(browser)
+    assert page.status_code == 200
+    assert "&lt;b&gt;x&lt;/b&gt;" in page.text
+    assert "client.example" in page.text
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    assert "HttpOnly" in page.headers["set-cookie"]
+
+
+async def test_approval_goes_to_google_and_returns_a_code(app: object, configured) -> None:
+    user = {"id": "uid123", "email": "allowed@example.com"}
+    async with _browser(app) as browser:
+        _, form = await _consent_form(browser)
+        approved = await browser.post("/oauth/authorize/approve", data=form)
+        with (
+            patch("oauth.exchange_google_code", new=AsyncMock(return_value=user)),
+            patch("oauth._db.upsert_user", return_value={"id": "db-uuid"}),
+        ):
+            returned = await browser.get(f"/oauth/callback?code=gc&state={form['flow_key']}")
+    assert approved.headers["location"].startswith("https://accounts.google.com/")
+    assert returned.headers["location"].startswith("https://client.example/cb?x=1&code=")
+    assert returned.headers["location"].endswith("&state=st")
+
+
+async def test_denial_tells_the_client(app: object, configured) -> None:
+    async with _browser(app) as browser:
+        _, form = await _consent_form(browser)
+        denied = await browser.post("/oauth/authorize/approve", data={**form, "decision": "deny"})
+    assert denied.headers["location"] == (
+        "https://client.example/cb?x=1&error=access_denied&state=st"
+    )
+
+
+async def test_approval_needs_the_page_it_was_shown_on(app: object, configured) -> None:
+    async with _browser(app) as browser:
+        _, form = await _consent_form(browser)
+        wrong = await browser.post("/oauth/authorize/approve", data={**form, "csrf": "guess"})
+        browser.cookies.clear()
+        other = await browser.post("/oauth/authorize/approve", data=form)
+    assert wrong.status_code == 400
+    assert other.status_code == 400
+
+
+@pytest.mark.parametrize("approved", [False, True])
+async def test_another_browser_cannot_finish_the_flow_at_google(
+    app: object, configured, approved: bool
+) -> None:
+    """Whoever starts a flow can send its Google URL to the author, skipping consent."""
+    async with _browser(app) as attacker:
+        _, form = await _consent_form(attacker)
+        if approved:
+            await attacker.post("/oauth/authorize/approve", data=form)
+    with patch("oauth.exchange_google_code", new=AsyncMock()) as exchange:
+        async with _browser(app) as victim:
+            resp = await victim.get(f"/oauth/callback?code=gc&state={form['flow_key']}")
+    assert resp.status_code == 400
+    exchange.assert_not_called()
+
+
+async def test_token_endpoint_requires_client_id(
+    app: object, seeded_auth_code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    verifier, _ = _pkce_pair()
+    async with _browser(app) as client:
+        resp = await client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": seeded_auth_code,
+                "redirect_uri": "https://claude.ai/callback",
+                "code_verifier": verifier,
+            },
         )
     assert resp.status_code == 400

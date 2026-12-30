@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     google_client_id: str = ""
     google_client_secret: str = ""
     allowed_email: str = ""
+    # Comma-separated hosts an OAuth client may receive its code on; empty allows any https host.
+    oauth_allowed_redirect_hosts: str = ""
 
     claude_usd_per_million_tokens: float = 5.0
     claude_weekly_allowance_tokens: int = 100_000_000

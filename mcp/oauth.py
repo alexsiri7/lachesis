@@ -6,7 +6,9 @@ Implements the MCP Authorization spec
   - GET  /.well-known/oauth-protected-resource     (RFC 9728)
   - GET  /.well-known/oauth-authorization-server   (RFC 8414)
   - POST /oauth/register                            (RFC 7591)
-  - GET  /oauth/authorize  → 302 to Google consent screen
+  - GET  /oauth/authorize  → 302 to the Lachesis consent page
+  - GET  /oauth/consent     names the client and where the code will go
+  - POST /oauth/authorize/approve → 302 to Google consent screen
   - GET  /oauth/callback   ← Google redirects back with auth code
   - POST /oauth/token      → issues HS256 JWT (and refresh token)
 
@@ -19,25 +21,28 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import logging
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from jose import JWTError, jwt
 from mcp.server.fastmcp import FastMCP
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 # db is imported at module level so a missing sqlalchemy/psycopg2 package
 # fails at startup rather than silently at login time.
 import db as _db
 from oauth_state import (
     auth_codes,
+    cleanup_and_get,
     cleanup_and_pop,
     cleanup_and_store,
     oauth_sessions,
@@ -50,6 +55,87 @@ AUTH_CODE_TTL_SECONDS = 60 * 10  # 10 minutes
 SESSION_TTL_SECONDS = 60 * 10  # 10 minutes
 JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7  # 7 days
 REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
+
+MAX_REDIRECT_URIS = 5
+MAX_REDIRECT_URI_CHARS = 2000
+# Ties a consent page, and the approval given on it, to the browser it was shown in.
+CONSENT_COOKIE = "lachesis_oauth_flow"
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+_CONSENT_PAGE = """<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lachesis: allow access?</title>
+<style>body{{font:1rem system-ui;max-width:32rem;margin:3rem auto;padding:0 1rem}}
+strong{{font-size:1.5rem;overflow-wrap:anywhere}}button{{font:inherit;padding:.5rem 1.5rem}}</style>
+<h1>Allow access to Lachesis?</h1>
+<p>An application calling itself</p>
+<p><strong>{client_name}</strong></p>
+<p>asks for full access to your Lachesis account. Access will be sent to</p>
+<p><strong>{host}</strong></p>
+<p>Approve only if you have just started connecting this application yourself.</p>
+<form method="post" action="/oauth/authorize/approve">
+<input type="hidden" name="flow_key" value="{flow_key}">
+<input type="hidden" name="csrf" value="{csrf}">
+<button name="decision" value="approve">Approve</button>
+<button name="decision" value="deny">Deny</button>
+</form>
+</html>
+"""
+
+
+def _is_web_uri(uri: object) -> bool:
+    """Whether *uri* is a plain http(s) URL that every parser reads the same host from."""
+    if not isinstance(uri, str) or len(uri) > MAX_REDIRECT_URI_CHARS:
+        return False
+    if not uri.isascii() or not uri.isprintable() or any(c in uri for c in " \\#"):
+        return False
+    try:
+        parts = urlsplit(uri)
+        _ = parts.port  # raises ValueError when the port is not a number
+    except ValueError:
+        return False
+    return (
+        parts.scheme in ("http", "https")
+        and "@" not in parts.netloc
+        and re.fullmatch(r"[a-z0-9._:-]+", parts.hostname or "") is not None
+    )
+
+
+def _may_receive_code(uri: str) -> bool:
+    """Whether an authorization code may be sent to *uri*: https (to a listed host when
+    OAUTH_ALLOWED_REDIRECT_HOSTS is set), or http on this machine.
+    """
+    if not _is_web_uri(uri):
+        return False
+    parts = urlsplit(uri)
+    if parts.hostname in _LOOPBACK_HOSTS:
+        return True
+    listed = settings.oauth_allowed_redirect_hosts.split(",")
+    allowed = {host.strip().lower() for host in listed if host.strip()}
+    return parts.scheme == "https" and (not allowed or parts.hostname in allowed)
+
+
+def _with_query(uri: str, params: dict[str, str]) -> str:
+    """*uri* with *params* added to whatever query it already has."""
+    parts = urlsplit(uri)
+    query = parse_qsl(parts.query, keep_blank_values=True) + list(params.items())
+    return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+def _same(given: str, expected: str | None) -> bool:
+    return bool(expected) and secrets.compare_digest(given.encode(), str(expected).encode())
+
+
+def _pending_flow(flow_key: str) -> dict[str, Any]:
+    """The authorization waiting under *flow_key*, whose redirect URI may receive a code."""
+    session = cleanup_and_get(oauth_sessions, flow_key)
+    if not session:
+        raise HTTPException(status_code=400, detail="Invalid or expired state")
+    if not _may_receive_code(session["redirect_uri"]):
+        raise HTTPException(status_code=400, detail="redirect_uri is not allowed")
+    return session
 
 
 def _base_url() -> str:
@@ -264,13 +350,21 @@ def register_routes(mcp_obj: FastMCP) -> None:
         if not isinstance(body, dict):
             body = {}
 
+        redirect_uris = body.get("redirect_uris")
+        if (
+            not isinstance(redirect_uris, list)
+            or not 1 <= len(redirect_uris) <= MAX_REDIRECT_URIS
+            or not all(_is_web_uri(uri) for uri in redirect_uris)
+        ):
+            return JSONResponse({"error": "invalid_redirect_uri"}, status_code=400)
+
         client_id = uuid.uuid4().hex
         client_secret = secrets.token_urlsafe(32)
         client = {
             "client_id": client_id,
             "client_secret": client_secret,
-            "redirect_uris": body.get("redirect_uris", []),
-            "client_name": body.get("client_name", ""),
+            "redirect_uris": redirect_uris,
+            "client_name": str(body.get("client_name", ""))[:100],
             "grant_types": body.get("grant_types", ["authorization_code"]),
             "response_types": body.get("response_types", ["code"]),
             "token_endpoint_auth_method": body.get(
@@ -287,7 +381,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
         return JSONResponse(client, status_code=201)
 
     # -----------------------------------------------------------------------
-    # Authorization endpoint — redirects to Google consent screen
+    # Authorization endpoint — redirects to the Lachesis consent page
     # -----------------------------------------------------------------------
     @mcp_obj.custom_route("/oauth/authorize", methods=["GET"])  # type: ignore[untyped-decorator]
     async def oauth_authorize(request: Request) -> Response:
@@ -346,10 +440,66 @@ def register_routes(mcp_obj: FastMCP) -> None:
             },
         )
         logger.info(
-            "MCP OAuth: authorize → Google consent for client %s (flow %s…)",
+            "MCP OAuth: authorize → consent page for client %s (flow %s…)",
             client_id,
             flow_key[:12],
         )
+        consent_url = f"{_base_url()}/oauth/consent?{urlencode({'flow_key': flow_key})}"
+        return RedirectResponse(url=consent_url, status_code=302)
+
+    # -----------------------------------------------------------------------
+    # Consent — Google's screen names only Lachesis, so this one names the client
+    # -----------------------------------------------------------------------
+    @mcp_obj.custom_route("/oauth/consent", methods=["GET"])  # type: ignore[untyped-decorator]
+    async def oauth_consent(request: Request) -> Response:
+        flow_key = request.query_params.get("flow_key", "")
+        session = _pending_flow(flow_key)
+        client = _db.get_oauth_client(session["client_id"]) or {}
+        session["csrf"] = secrets.token_urlsafe(32)
+        page = _CONSENT_PAGE.format(
+            client_name=html.escape(str(client.get("client_name") or "(unnamed)")),
+            host=html.escape(urlsplit(session["redirect_uri"]).hostname or ""),
+            flow_key=html.escape(flow_key),
+            csrf=session["csrf"],
+        )
+        response = HTMLResponse(
+            page,
+            headers={
+                # No form-action: browsers apply it to the redirect to Google too.
+                "Content-Security-Policy": (
+                    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"
+                ),
+                "X-Frame-Options": "DENY",
+                "Cache-Control": "no-store",
+            },
+        )
+        response.set_cookie(
+            CONSENT_COOKIE,
+            session["csrf"],
+            max_age=SESSION_TTL_SECONDS,
+            path="/oauth/",
+            httponly=True,
+            samesite="lax",
+            secure=settings.mcp_base_url.startswith("https"),
+        )
+        return response
+
+    @mcp_obj.custom_route("/oauth/authorize/approve", methods=["POST"])  # type: ignore[untyped-decorator]
+    async def oauth_approve(request: Request) -> Response:
+        form = await request.form()
+        flow_key = str(form.get("flow_key", ""))
+        csrf = str(form.get("csrf", ""))
+        session = _pending_flow(flow_key)
+        cookie = request.cookies.get(CONSENT_COOKIE, "")
+        if not _same(csrf, session.get("csrf")) or not _same(cookie, session.get("csrf")):
+            raise HTTPException(status_code=400, detail="Consent could not be verified")
+
+        if form.get("decision") != "approve":
+            cleanup_and_pop(oauth_sessions, flow_key)
+            denied = {"error": "access_denied", "state": session["client_state"]}
+            return RedirectResponse(_with_query(session["redirect_uri"], denied), status_code=302)
+
+        session["approved_by"] = cookie
         google_url = google_authorize_url(f"{_base_url()}/oauth/callback", flow_key, offline=True)
         return RedirectResponse(url=google_url, status_code=302)
 
@@ -369,8 +519,12 @@ def register_routes(mcp_obj: FastMCP) -> None:
         if not code or not state:
             raise HTTPException(status_code=400, detail="code and state required")
 
-        session = cleanup_and_pop(oauth_sessions, state)
-        if not session:
+        # Anyone can start a flow and build the Google URL for it, so the browser Google
+        # sends back must be the one that approved it on the consent page.
+        session = _pending_flow(state)
+        if not _same(request.cookies.get(CONSENT_COOKIE, ""), session.get("approved_by")):
+            raise HTTPException(status_code=400, detail="Consent could not be verified")
+        if not cleanup_and_pop(oauth_sessions, state):
             raise HTTPException(status_code=400, detail="Invalid or expired state")
 
         callback_uri = f"{_base_url()}/oauth/callback"
@@ -417,7 +571,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
         )
 
         params = {"code": lachesis_auth_code, "state": session["client_state"]}
-        redirect_url = f"{session['redirect_uri']}?{urlencode(params)}"
+        redirect_url = _with_query(session["redirect_uri"], params)
         logger.info(
             "MCP OAuth: callback complete for client %s → %s",
             session["client_id"],
@@ -473,7 +627,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 raise HTTPException(status_code=400, detail="PKCE verification failed")
 
         session_client_id = session.get("client_id", "")
-        if client_id and client_id != session_client_id:
+        if not client_id or client_id != session_client_id:
             raise HTTPException(status_code=400, detail="client_id mismatch")
 
         return _issue_token_response(
