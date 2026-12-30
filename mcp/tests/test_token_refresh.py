@@ -8,9 +8,9 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import httpx
+import jwt
 import pytest
 from httpx import ASGITransport
-from jose import jwt as jose_jwt
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -30,7 +30,7 @@ def _make_expired_jwt(
         payload["sid"] = sid
     if lachesis_uid is not None:
         payload["lachesis_uid"] = lachesis_uid
-    return str(jose_jwt.encode(payload, SECRET, algorithm="HS256"))
+    return str(jwt.encode(payload, SECRET, algorithm="HS256"))
 
 
 def _make_valid_jwt(
@@ -45,7 +45,7 @@ def _make_valid_jwt(
     }
     if lachesis_uid is not None:
         payload["lachesis_uid"] = lachesis_uid
-    return str(jose_jwt.encode(payload, SECRET, algorithm="HS256"))
+    return str(jwt.encode(payload, SECRET, algorithm="HS256"))
 
 
 async def _echo_handler(request: Request) -> JSONResponse:
@@ -93,7 +93,7 @@ async def test_expired_token_with_valid_refresh_token_returns_200(app: object) -
     assert "x-lachesis-access-token" in resp.headers
     # Verify the new token is a valid JWT
     new_token = resp.headers["x-lachesis-access-token"]
-    payload = jose_jwt.decode(new_token, SECRET, algorithms=["HS256"])
+    payload = jwt.decode(new_token, SECRET, algorithms=["HS256"])
     assert payload["sub"] == "google-sub"
     assert payload["sid"] == "session-1"
     lookup.assert_called_once_with("google-sub", "session-1")

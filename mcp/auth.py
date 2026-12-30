@@ -9,8 +9,7 @@ from __future__ import annotations
 
 from contextvars import ContextVar
 
-from jose import jwt
-from jose.exceptions import JWTError
+import jwt
 
 from settings import email_allowed, settings
 
@@ -25,9 +24,10 @@ def _decode_jwt(token: str, verify_exp: bool = True) -> tuple[str, str, str | No
     if not settings.secret_key:
         return None
     try:
-        options = {} if verify_exp else {"verify_exp": False}
+        # Allow minor clock skew on iat (matching python-jose), so valid tokens are not rejected.
+        options = {"verify_exp": verify_exp, "verify_iat": False}
         payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"], options=options)
-    except JWTError:
+    except jwt.PyJWTError:
         return None
     sub = payload.get("sub")
     if not sub:
@@ -62,9 +62,13 @@ def session_id_of(token: str) -> str | None:
     """The ``sid`` claim of a correctly signed token, expired or not; None without one."""
     try:
         payload = jwt.decode(
-            token, settings.secret_key, algorithms=["HS256"], options={"verify_exp": False}
+            token,
+            settings.secret_key,
+            algorithms=["HS256"],
+            # Match _decode_jwt: do not reject on minor iat clock skew.
+            options={"verify_exp": False, "verify_iat": False},
         )
-    except JWTError:
+    except jwt.PyJWTError:
         return None
     sid = payload.get("sid")
     return str(sid) if sid else None

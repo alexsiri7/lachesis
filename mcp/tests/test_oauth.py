@@ -8,10 +8,10 @@ import re
 from unittest.mock import AsyncMock, patch
 
 import httpx
+import jwt
 import pytest
 import respx
 from httpx import ASGITransport
-from jose import jwt as jose_jwt
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -25,10 +25,10 @@ def _make_id_token(
 ) -> str:
     """Build a minimal unsigned id_token for testing.
 
-    ``jwt.get_unverified_claims`` does not verify the signature, so any secret works.
+    ``jwt.decode(..., options={"verify_signature": False})`` skips signature checks.
     """
     payload = {"email": email, "sub": sub, "email_verified": email_verified}
-    return str(jose_jwt.encode(payload, "test-secret", algorithm="HS256"))
+    return str(jwt.encode(payload, "test-secret", algorithm="HS256"))
 
 
 # ---------------------------------------------------------------------------
@@ -332,7 +332,7 @@ def testcreate_jwt_includes_lachesis_uid(monkeypatch: pytest.MonkeyPatch) -> Non
     from oauth import create_jwt
 
     token = create_jwt("sub123", "user@example.com", lachesis_uid="db-uuid")
-    claims = jose_jwt.get_unverified_claims(token)
+    claims = jwt.decode(token, options={"verify_signature": False})
     assert claims["lachesis_uid"] == "db-uuid"
 
 
@@ -341,7 +341,7 @@ def testcreate_jwt_omits_lachesis_uid_when_none(monkeypatch: pytest.MonkeyPatch)
     from oauth import create_jwt
 
     token = create_jwt("sub123", "user@example.com", lachesis_uid=None)
-    claims = jose_jwt.get_unverified_claims(token)
+    claims = jwt.decode(token, options={"verify_signature": False})
     assert "lachesis_uid" not in claims
 
 
@@ -472,7 +472,7 @@ async def test_token_endpoint_authorization_code_calls_upsert_refresh_token(
     _rt, rt_data, _expires = mock_upsert.call_args[0]
     assert rt_data["user_id"] == "uid123"
     assert rt_data["email"] == "allowed@example.com"
-    claims = jose_jwt.get_unverified_claims(resp.json()["access_token"])
+    claims = jwt.decode(resp.json()["access_token"], options={"verify_signature": False})
     assert rt_data["sid"] == claims["sid"]
 
 
