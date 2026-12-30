@@ -80,6 +80,7 @@ def _engine() -> Engine:
         pool_pre_ping=True,
         pool_size=POOL_SIZE,
         max_overflow=MAX_OVERFLOW,
+        hide_parameters=True,
     )
 
 

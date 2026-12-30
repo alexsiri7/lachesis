@@ -303,6 +303,7 @@ def test_engine_pool_is_small_for_the_shared_database():
     assert kwargs["pool_size"] == 3
     assert kwargs["max_overflow"] == 2
     assert kwargs["pool_pre_ping"] is True
+    assert kwargs["hide_parameters"] is True
     # No schema pinning: the role's search_path resolves the tables.
     assert "connect_args" not in kwargs
 

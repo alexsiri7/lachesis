@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib
 import json
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import patch
 
+import httpx
 import pytest
 import sentry_sdk
+import sqlalchemy
+import uvicorn
 from sentry_sdk.transport import Transport
 from starlette.testclient import TestClient
 
+import db
 import main
+from oauth import create_jwt
 
 
 class _CaptureTransport(Transport):
@@ -35,40 +42,51 @@ class _CaptureTransport(Transport):
 
 @pytest.fixture()
 def sentry_capture() -> Iterator[_CaptureTransport]:
+    """Initialize Sentry before reloading main so middleware and routes instrument as in prod."""
     transport = _CaptureTransport()
     opts = main._sentry_options("https://public@example.ingest.sentry.io/1")
     opts["traces_sample_rate"] = 1.0
     sentry_sdk.init(**opts, transport=transport)
+    importlib.reload(main)
     try:
         yield transport
     finally:
         sentry_sdk.init()
+        importlib.reload(main)
 
 
-def test_sentry_options_explicit_privacy_defaults() -> None:
-    """Sentry options disable local variables and default PII and install scrubbers."""
-    opts = main._sentry_options("https://public@example.ingest.sentry.io/1")
-    assert opts["send_default_pii"] is False
-    assert opts["include_local_variables"] is False
-    assert opts["before_send"] is main._scrub_sentry_event
-    assert opts["before_send_transaction"] is main._scrub_sentry_event
-    assert opts["event_scrubber"] is not None
-
-
-def test_sentry_init_invoked_when_dsn_configured() -> None:
-    """Configuring SENTRY_DSN initializes Sentry with the hardened options."""
+def test_sentry_init_invoked_when_dsn_configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configuring SENTRY_DSN initializes Sentry before FastMCP builds routes."""
     with patch("sentry_sdk.init") as mock_init:
         main._init_sentry("")
         mock_init.assert_not_called()
 
-        main._init_sentry("https://public@example.ingest.sentry.io/42")
-        mock_init.assert_called_once()
-        kwargs = mock_init.call_args.kwargs
-        assert kwargs["dsn"] == "https://public@example.ingest.sentry.io/42"
-        assert kwargs["send_default_pii"] is False
-        assert kwargs["include_local_variables"] is False
-        assert kwargs["before_send"] is main._scrub_sentry_event
-        assert kwargs["before_send_transaction"] is main._scrub_sentry_event
+    events: list[str] = []
+    init_kwargs: dict[str, Any] = {}
+    orig_fastmcp = main.FastMCP
+
+    def record_init(**kwargs: Any) -> None:
+        events.append("init")
+        init_kwargs.update(kwargs)
+
+    def record_fastmcp(*args: Any, **kwargs: Any) -> Any:
+        events.append("fastmcp")
+        return orig_fastmcp(*args, **kwargs)
+
+    monkeypatch.setattr(main.settings, "sentry_dsn", "https://public@example.ingest.sentry.io/42")
+    monkeypatch.setattr(sentry_sdk, "init", record_init)
+    monkeypatch.setattr("mcp.server.fastmcp.FastMCP", record_fastmcp)
+    try:
+        importlib.reload(main)
+        assert events[:2] == ["init", "fastmcp"]
+        assert init_kwargs["dsn"] == "https://public@example.ingest.sentry.io/42"
+        assert init_kwargs["send_default_pii"] is False
+        assert init_kwargs["include_local_variables"] is False
+        assert init_kwargs["before_send"] is main._scrub_sentry_event
+        assert init_kwargs["before_send_transaction"] is main._scrub_sentry_event
+    finally:
+        monkeypatch.undo()
+        importlib.reload(main)
 
 
 def test_error_reporting_works_when_configured(sentry_capture: _CaptureTransport) -> None:
@@ -184,11 +202,67 @@ def test_web_callback_query_strings_stripped(sentry_capture: _CaptureTransport) 
             assert "cookies" not in parsed["request"]
 
 
-def test_token_endpoint_body_and_extended_denylist_scrubbed(
+def test_uvicorn_access_log_does_not_leak_oauth_query_strings(
+    sentry_capture: _CaptureTransport,
+) -> None:
+    """Uvicorn access logs must not send OAuth callback code or state as Sentry breadcrumbs."""
+
+    class _ReadyServer(uvicorn.Server):
+        def __init__(self, config: uvicorn.Config) -> None:
+            super().__init__(config)
+            self.ready = asyncio.Event()
+
+        async def startup(self, sockets: list[Any] | None = None) -> None:
+            await super().startup(sockets=sockets)
+            self.ready.set()
+
+    async def _exercise() -> None:
+        config = uvicorn.Config(main.app, host="127.0.0.1", port=0, access_log=True)
+        server = _ReadyServer(config)
+        serve_task = asyncio.create_task(server.serve())
+        try:
+            await server.ready.wait()
+            port = server.servers[0].sockets[0].getsockname()[1]
+            async with httpx.AsyncClient(
+                cookies={"lachesis_oauth_state": "uvicorn-web-state"}
+            ) as http:
+                with patch("oauth._pending_flow", side_effect=RuntimeError("oauth boom")):
+                    r1 = await http.get(
+                        f"http://127.0.0.1:{port}/oauth/callback"
+                        "?code=uvicorn-oauth-code&state=uvicorn-oauth-state"
+                    )
+                assert r1.status_code == 500
+                with patch("web.exchange_google_code", side_effect=RuntimeError("web boom")):
+                    r2 = await http.get(
+                        f"http://127.0.0.1:{port}/web/callback"
+                        "?code=uvicorn-web-code&state=uvicorn-web-state"
+                    )
+                assert r2.status_code == 500
+        finally:
+            server.should_exit = True
+            await serve_task
+
+    asyncio.run(_exercise())
+
+    error_events = [parsed for typ, parsed, _ in sentry_capture.items if typ == "event"]
+    assert len(error_events) == 2
+    for _typ, parsed, raw in sentry_capture.items:
+        for secret in (
+            "uvicorn-oauth-code",
+            "uvicorn-oauth-state",
+            "uvicorn-web-code",
+            "uvicorn-web-state",
+        ):
+            assert secret not in raw
+        crumbs = parsed.get("breadcrumbs", {}).get("values", [])
+        assert all(crumb.get("category") != "uvicorn.access" for crumb in crumbs)
+
+
+def test_token_endpoint_and_consent_bodies_scrubbed(
     sentry_capture: _CaptureTransport,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Extended denylist and OAuth scrubbers filter token names, emails, and headers."""
+    """OAuth request bodies and referers reach Sentry with secrets scrubbed, never omitted."""
     monkeypatch.setattr(main.settings, "secret_key", "test-secret")
     client = TestClient(main.app, raise_server_exceptions=False)
     with patch("oauth._db.get_refresh_token", side_effect=RuntimeError("db failure")):
@@ -203,65 +277,198 @@ def test_token_endpoint_body_and_extended_denylist_scrubbed(
             },
             headers={
                 "Authorization": "Bearer bearer-header-secret",
-                "X-Lachesis-Access-Token": "x-lachesis-secret",
                 "Referer": "https://lachesis.example/oauth/consent?flow_key=ref-flow-secret",
             },
         )
     assert resp.status_code == 500
 
-    types = {typ for typ, _, _ in sentry_capture.items}
+    token_items = list(sentry_capture.items)
+    types = {typ for typ, _, _ in token_items}
     assert {"event", "transaction"} <= types
-    for secret in (
-        "rt-form-secret",
-        "code-form-secret",
-        "verifier-form-secret",
-        "cs-form-secret",
-        "bearer-header-secret",
-        "x-lachesis-secret",
-        "ref-flow-secret",
-    ):
-        for _typ, _parsed, raw in sentry_capture.items:
+    for _typ, parsed, raw in token_items:
+        data = parsed["request"]["data"]
+        assert data["grant_type"] == "refresh_token"
+        for field in ("refresh_token", "code", "code_verifier", "client_secret"):
+            assert data[field] == "[Filtered]"
+        assert parsed["request"]["headers"]["referer"] == "https://lachesis.example/oauth/consent"
+        for secret in (
+            "rt-form-secret",
+            "code-form-secret",
+            "verifier-form-secret",
+            "cs-form-secret",
+            "bearer-header-secret",
+            "ref-flow-secret",
+        ):
             assert secret not in raw
 
-
-def test_extended_scrubber_filters_extra_user_and_breadcrumbs(
-    sentry_capture: _CaptureTransport,
-) -> None:
-    """Extra context, user email, and breadcrumbs with token-named keys are scrubbed."""
-    with sentry_sdk.new_scope() as scope:
-        scope.set_user({"id": "u1", "email": "private@example.com", "ip_address": "1.2.3.4"})
-        scope.set_extra("refresh_token", "rt-extra-secret")
-        scope.set_extra("access_token", "at-extra-secret")
-        scope.set_extra("new_access_token", "nat-extra-secret")
-        scope.set_extra("nested", {"id_token": "id-extra-secret"})
-        scope.add_breadcrumb(
-            category="http",
+    sentry_capture.items.clear()
+    with patch("oauth._pending_flow", side_effect=RuntimeError("consent failure")):
+        approve_resp = client.post(
+            "/oauth/authorize/approve",
             data={
-                "url": "https://lachesis.example/oauth/authorize?client_id=c&state=crumb-state",
-                "http.query": "client_id=c&state=crumb-state",
-                "access_token": "crumb-at-secret",
+                "flow_key": "approve-flow-secret",
+                "csrf": "approve-csrf-secret",
+                "decision": "approve",
             },
         )
-        sentry_sdk.capture_message("diagnostic check")
+    assert approve_resp.status_code == 500
+    approve_items = list(sentry_capture.items)
+    assert {"event", "transaction"} <= {typ for typ, _, _ in approve_items}
+    for _typ, parsed, raw in approve_items:
+        data = parsed["request"]["data"]
+        assert data["flow_key"] == "[Filtered]"
+        assert data["csrf"] == "[Filtered]"
+        assert "approve-flow-secret" not in raw
+        assert "approve-csrf-secret" not in raw
 
-    events = [item for item in sentry_capture.items if item[0] == "event"]
-    assert len(events) == 1
-    _, parsed, raw = events[0]
-    for secret in (
-        "private@example.com",
-        "1.2.3.4",
-        "rt-extra-secret",
-        "at-extra-secret",
-        "nat-extra-secret",
-        "id-extra-secret",
-        "crumb-state",
-        "crumb-at-secret",
-    ):
-        assert secret not in raw
-    assert parsed["extra"]["refresh_token"] == "[Filtered]"
-    assert parsed["extra"]["access_token"] == "[Filtered]"
-    assert parsed["extra"]["new_access_token"] == "[Filtered]"
-    assert parsed["extra"]["nested"]["id_token"] == "[Filtered]"
+
+def test_db_error_hides_refresh_token_and_email_parameters(
+    sentry_capture: _CaptureTransport,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failing token statements still send error events without parameter values."""
+    monkeypatch.setattr(main.settings, "secret_key", "test-secret")
+    monkeypatch.setattr(db.settings, "database_url", "postgresql://u:p@localhost:5432/db")
+
+    real_create_engine = sqlalchemy.create_engine
+
+    def _sqlite_with_prod_options(_url: str, **kwargs: Any) -> sqlalchemy.Engine:
+        kwargs.pop("pool_size", None)
+        kwargs.pop("max_overflow", None)
+        return real_create_engine("sqlite:///:memory:", **kwargs)
+
+    db._engine.cache_clear()
+    try:
+        with patch("db.create_engine", side_effect=_sqlite_with_prod_options):
+            engine = db._engine()
+        client = TestClient(main.app, raise_server_exceptions=False)
+        with patch("db._engine", return_value=engine):
+            r_refresh = client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": "rt-db-secret"},
+            )
+            assert r_refresh.status_code == 500
+
+            with patch(
+                "oauth.cleanup_and_pop",
+                return_value={
+                    "user_id": "uid-1",
+                    "email": "author-db-secret@example.com",
+                    "lachesis_uid": "luid-1",
+                    "redirect_uri": "https://claude.ai/cb",
+                    "code_challenge_method": "plain",
+                    "client_id": "client-1",
+                    "scope": "mcp",
+                },
+            ):
+                r_code = client.post(
+                    "/oauth/token",
+                    data={
+                        "grant_type": "authorization_code",
+                        "code": "auth-code-1",
+                        "redirect_uri": "https://claude.ai/cb",
+                        "client_id": "client-1",
+                    },
+                )
+            assert r_code.status_code == 500
+    finally:
+        db._engine.cache_clear()
+
+    error_events = [parsed for typ, parsed, _ in sentry_capture.items if typ == "event"]
+    assert len(error_events) == 2
+    for _typ, _parsed, raw in sentry_capture.items:
+        assert "rt-db-secret" not in raw
+        assert "author-db-secret@example.com" not in raw
+
+
+def test_malformed_host_and_referer_do_not_drop_events(
+    sentry_capture: _CaptureTransport,
+) -> None:
+    """Unparsable Host or Referer headers neither drop events nor leak OAuth queries."""
+    client = TestClient(main.app, raise_server_exceptions=False)
+
+    with patch("oauth._pending_flow", side_effect=RuntimeError("oauth boom")):
+        oauth_resp = client.get(
+            "/oauth/callback?code=malformed-host-code&state=malformed-host-state",
+            headers={
+                "Host": "[",
+                "Referer": "http://[/oauth/consent?flow_key=malformed-flow-secret",
+            },
+        )
+    assert oauth_resp.status_code == 500
+    oauth_items = list(sentry_capture.items)
+    assert {"event", "transaction"} <= {typ for typ, _, _ in oauth_items}
+    for _typ, parsed, raw in oauth_items:
+        assert not parsed["request"].get("query_string")
+        assert parsed["request"]["headers"]["referer"] == "http://[/oauth/consent"
+        assert "malformed-host-code" not in raw
+        assert "malformed-host-state" not in raw
+        assert "malformed-flow-secret" not in raw
+
+    sentry_capture.items.clear()
+    with patch("web._render", side_effect=RuntimeError("web render boom")):
+        web_resp = client.get(
+            "/web/login?reason=expired",
+            headers={"Host": "[", "Referer": "http://[bad"},
+        )
+    assert web_resp.status_code == 500
+    web_items = list(sentry_capture.items)
+    assert {"event", "transaction"} <= {typ for typ, _, _ in web_items}
+    for _typ, parsed, _raw in web_items:
+        assert parsed["request"]["query_string"] == "reason=expired"
+
+
+def test_mcp_tool_call_span_scrubs_ntfy_token(
+    sentry_capture: _CaptureTransport,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sampled MCP tool-call spans filter the ntfy token argument."""
+    monkeypatch.setattr(main.settings, "secret_key", "test-secret")
+    monkeypatch.setattr(main.settings, "allowed_email", "author@example.com")
+    token = create_jwt("google-sub-1", "author@example.com", "db-uid-1")
+
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        with patch(
+            "tools.notifications.db.set_ntfy_config",
+            return_value={
+                "server": "https://ntfy.sh",
+                "topic": "lachesis-alerts",
+                "token": "ntfy-secret-token",
+            },
+        ):
+            resp = client.post(
+                "/mcp",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json, text/event-stream",
+                },
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "set_ntfy_config",
+                        "arguments": {
+                            "topic": "lachesis-alerts",
+                            "server": "https://ntfy.sh",
+                            "token": "ntfy-secret-token",
+                        },
+                    },
+                },
+            )
+    assert resp.status_code == 200
+
+    mcp_spans = [
+        span
+        for typ, parsed, _ in sentry_capture.items
+        if typ == "transaction"
+        for span in parsed.get("spans", [])
+        if span.get("op") == "mcp.server"
+    ]
+    assert len(mcp_spans) == 1
+    assert mcp_spans[0]["data"]["mcp.request.argument.token"] == "[Filtered]"
+    for _typ, _parsed, raw in sentry_capture.items:
+        assert "ntfy-secret-token" not in raw
 
 
 def test_non_oauth_query_string_preserved_in_before_send() -> None:

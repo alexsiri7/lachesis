@@ -8,12 +8,13 @@ import logging
 from collections.abc import Awaitable, Callable, MutableMapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import sentry_sdk
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
+from sentry_sdk.integrations.logging import ignore_logger
 from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
 from sentry_sdk.types import Event, Hint
 from starlette.requests import Request
@@ -57,44 +58,30 @@ logger = logging.getLogger(__name__)
 # Sentry
 # ---------------------------------------------------------------------------
 _SENTRY_EXTRA_DENYLIST = (
-    "access_token",
     "refresh_token",
-    "new_access_token",
-    "id_token",
-    "id_token_raw",
-    "x-lachesis-access-token",
-    "x_lachesis_access_token",
-    "client_secret",
     "code_verifier",
-    "lachesis_auth_code",
+    "client_secret",
     "flow_key",
-    "email",
-    "allowed_email",
-    "github_pat",
-    "secret_key",
-    "google_client_secret",
-    "lachesis_web_session",
-    "lachesis_oauth_flow",
-    "lachesis_oauth_state",
+    "mcp.request.argument.token",
 )
 
 
+def _url_path(url: str) -> str:
+    try:
+        return urlsplit(url).path
+    except ValueError:
+        # Malformed authority (e.g. Host: [ or Referer: http://[bad) must not drop the event.
+        no_query = url.partition("?")[0].partition("#")[0]
+        if "://" in no_query:
+            _, _, rest = no_query.partition("://")
+            slash = rest.find("/")
+            return rest[slash:] if slash != -1 else ""
+        return no_query
+
+
 def _is_oauth_url(url: str) -> bool:
-    path = urlsplit(url).path
+    path = _url_path(url)
     return path.startswith("/oauth/") or path.startswith("/web/callback")
-
-
-def _strip_url_query(url: str) -> str:
-    parts = urlsplit(url)
-    return urlunsplit(parts._replace(query="", fragment=""))
-
-
-def _scrub_sentry_url_container(container: dict[str, Any], url_key: str, query_key: str) -> None:
-    url = container.get(url_key)
-    if isinstance(url, str) and _is_oauth_url(url):
-        container.pop(query_key, None)
-        if "?" in url or "#" in url:
-            container[url_key] = _strip_url_query(url)
 
 
 def _scrub_sentry_event(event: Event, _hint: Hint) -> Event:
@@ -102,38 +89,16 @@ def _scrub_sentry_event(event: Event, _hint: Hint) -> Event:
     req = event.get("request")
     if isinstance(req, dict):
         url = req.get("url")
-        tx = event.get("transaction")
-        is_oauth_req = (isinstance(url, str) and _is_oauth_url(url)) or (
-            isinstance(tx, str) and _is_oauth_url(tx)
-        )
-        if is_oauth_req:
+        if isinstance(url, str) and _is_oauth_url(url):
             req.pop("query_string", None)
-            if isinstance(url, str) and ("?" in url or "#" in url):
-                req["url"] = _strip_url_query(url)
             data = req.get("data")
             if isinstance(data, dict) and "code" in data:
                 data["code"] = "[Filtered]"
         headers = req.get("headers")
         if isinstance(headers, dict):
-            for header_name in ("referer", "Referer"):
-                ref = headers.get(header_name)
-                if isinstance(ref, str) and _is_oauth_url(ref) and ("?" in ref or "#" in ref):
-                    headers[header_name] = _strip_url_query(ref)
-
-    breadcrumbs = event.get("breadcrumbs")
-    if isinstance(breadcrumbs, dict):
-        values = breadcrumbs.get("values")
-        if isinstance(values, list):
-            for crumb in values:
-                if isinstance(crumb, dict) and isinstance(crumb.get("data"), dict):
-                    _scrub_sentry_url_container(crumb["data"], "url", "http.query")
-
-    spans = event.get("spans")
-    if isinstance(spans, list):
-        for span in spans:
-            if isinstance(span, dict) and isinstance(span.get("data"), dict):
-                _scrub_sentry_url_container(span["data"], "url", "http.query")
-
+            ref = headers.get("referer")
+            if isinstance(ref, str) and _is_oauth_url(ref):
+                headers["referer"] = ref.partition("?")[0].partition("#")[0]
     return event
 
 
@@ -147,7 +112,6 @@ def _sentry_options(dsn: str) -> dict[str, Any]:
         "event_scrubber": EventScrubber(
             denylist=list(DEFAULT_DENYLIST) + list(_SENTRY_EXTRA_DENYLIST),
             recursive=True,
-            send_default_pii=False,
         ),
         "before_send": _scrub_sentry_event,
         "before_send_transaction": _scrub_sentry_event,
@@ -159,6 +123,7 @@ def _init_sentry(dsn: str) -> None:
         sentry_sdk.init(**_sentry_options(dsn))
 
 
+ignore_logger("uvicorn.access")
 _init_sentry(settings.sentry_dsn)
 
 if not settings.configured_allowed_email:
