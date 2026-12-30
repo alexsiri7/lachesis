@@ -29,7 +29,7 @@ The guidelines live on the Lachesis server, so they stay in sync automatically. 
 ## Development
 
 ```bash
+uv sync --package lachesis-mcp
 cd mcp
-pip install -r requirements.txt
-uvicorn main:app --reload
+uv run uvicorn main:app --reload
 ```

@@ -4,8 +4,14 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-COPY mcp/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
+
+# Install exactly what uv.lock pins, checking hashes. --locked fails the build
+# if a pyproject.toml has drifted from the lock.
+COPY pyproject.toml uv.lock .python-version /src/
+COPY mcp/pyproject.toml /src/mcp/
+RUN cd /src && UV_PYTHON_DOWNLOADS=never uv sync --locked --no-dev --no-cache --package lachesis-mcp
+ENV PATH="/src/.venv/bin:$PATH"
 
 COPY mcp/ /app/
 

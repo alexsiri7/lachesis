@@ -61,7 +61,10 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -r mcp/requirements.txt
+        run: |
+          pip install uv==0.14.0
+          uv sync --locked --package lachesis-mcp
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Unit tests
         working-directory: mcp
@@ -92,6 +95,25 @@ jobs:
           python ci/scenario_results.py --sha "$GITHUB_SHA" --outcomes outcomes.json \
             --exit-code "$EXIT_CODE" > check-run.json
           gh api "repos/$GITHUB_REPOSITORY/check-runs" --input check-run.json
+
+  docker-build:
+    name: docker-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build production image
+        run: docker build -f mcp/Dockerfile -t lachesis-mcp:ci .
+
+      - name: Verify runtime packages and absence of test packages
+        run: |
+          docker run --rm lachesis-mcp:ci python -c "
+          import importlib.util
+          for pkg in ('fastapi', 'uvicorn'):
+              assert importlib.util.find_spec(pkg) is not None, f'missing {pkg}'
+          for pkg in ('pytest', 'pytest_asyncio', 'respx', 'pytest_httpx', 'jose'):
+              assert importlib.util.find_spec(pkg) is None, f'unexpected {pkg}'
+          "
 
   unsafe-change-tests:
     # The unsafe-change check itself runs from the base branch

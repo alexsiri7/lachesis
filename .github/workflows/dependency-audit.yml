@@ -1,0 +1,39 @@
+# Separate from ci.yml so a newly disclosed advisory does not block unrelated
+# pull requests, while dependency changes and daily scheduled runs still check
+# the locked runtime set against known vulnerabilities.
+name: Dependency audit
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "uv.lock"
+      - "**/pyproject.toml"
+      - ".github/workflows/dependency-audit.yml"
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: python
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: pip install uv==0.14.0
+
+      - name: Audit locked runtime dependencies
+        run: |
+          uv export --locked --no-dev --no-emit-workspace --package lachesis-mcp -q -o "$RUNNER_TEMP/runtime.txt"
+          uv run --locked --isolated --package lachesis-mcp --only-group audit pip-audit --require-hashes --disable-pip -r "$RUNNER_TEMP/runtime.txt"
