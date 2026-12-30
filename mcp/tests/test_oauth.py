@@ -73,6 +73,46 @@ async def testexchange_google_code_rejects_wrong_email(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
+async def testexchange_google_code_rejects_when_allowed_email_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("oauth.settings.google_client_id", "cid")
+    monkeypatch.setattr("oauth.settings.google_client_secret", "csecret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "")
+
+    from oauth import exchange_google_code
+
+    with respx.mock:
+        respx.post("https://oauth2.googleapis.com/token").mock(
+            return_value=httpx.Response(200, json={"id_token": _make_id_token("anyone@evil.com")})
+        )
+        result = await exchange_google_code("authcode", "https://server/oauth/callback")
+
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def testexchange_google_code_accepts_mixed_case_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("oauth.settings.google_client_id", "cid")
+    monkeypatch.setattr("oauth.settings.google_client_secret", "csecret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "Allowed@Example.COM")
+
+    from oauth import exchange_google_code
+
+    with respx.mock:
+        respx.post("https://oauth2.googleapis.com/token").mock(
+            return_value=httpx.Response(
+                200, json={"id_token": _make_id_token("allowed@example.com")}
+            )
+        )
+        result = await exchange_google_code("authcode", "https://server/oauth/callback")
+
+    assert result == {"id": "uid123", "email": "allowed@example.com"}
+
+
+@pytest.mark.asyncio
 async def testexchange_google_code_rejects_unverified_email(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -485,6 +525,7 @@ async def test_token_endpoint_refresh_token_grant_returns_new_tokens(
 ) -> None:
     """grant_type=refresh_token with a valid token returns new access_token and refresh_token."""
     monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
     with (
         patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
         patch("oauth._db.delete_refresh_token"),
@@ -511,6 +552,7 @@ async def test_token_endpoint_refresh_token_grant_rotates_old_token(
 ) -> None:
     """Old refresh token is deleted (rotated out) when a new one is issued."""
     monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
     with (
         patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
         patch("oauth._db.delete_refresh_token") as mock_delete,
@@ -525,6 +567,32 @@ async def test_token_endpoint_refresh_token_grant_rotates_old_token(
                 data={"grant_type": "refresh_token", "refresh_token": "old-rt-abc"},
             )
     mock_delete.assert_called_once_with("old-rt-abc")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", ["", "other@example.com"])
+async def test_token_endpoint_refresh_token_grant_rejects_disallowed_email(
+    app: object, monkeypatch: pytest.MonkeyPatch, allowed: str
+) -> None:
+    """Refresh grant fails with 400 and preserves the stored token when email is not allowed."""
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", allowed)
+    with (
+        patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
+        patch("oauth._db.delete_refresh_token") as mock_delete,
+        patch("oauth._db.upsert_refresh_token") as mock_upsert,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": "old-rt-abc"},
+            )
+    assert resp.status_code == 400
+    mock_delete.assert_not_called()
+    mock_upsert.assert_not_called()
 
 
 @pytest.mark.asyncio

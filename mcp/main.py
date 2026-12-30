@@ -27,7 +27,7 @@ from auth import (
     session_id_of,
     via_factory_token,
 )
-from settings import settings
+from settings import email_allowed, settings
 from tools import audits as audit_tools
 from tools import contents as contents_tools
 from tools import estimates as estimate_tools
@@ -59,6 +59,9 @@ if settings.sentry_dsn:
         traces_sample_rate=0.1,
         environment="production",
     )
+
+if not settings.configured_allowed_email:
+    logger.error("ALLOWED_EMAIL is not configured; refusing all sign-ins and tokens")
 
 # ---------------------------------------------------------------------------
 # Transport security
@@ -1248,9 +1251,13 @@ async def healthz(request: Request) -> JSONResponse:
 async def ping(request: Request) -> JSONResponse:
     """Health probe Railway makes before it switches to a new deployment.
 
-    It fails where the proved rules cannot run, such as on a processor without AVX2, so
-    that the deployment already serving stays up.
+    It fails when ALLOWED_EMAIL is unconfigured or where the proved rules cannot run,
+    such as on a processor without AVX2, so that the deployment already serving stays up.
     """
+    if not settings.configured_allowed_email:
+        return JSONResponse(
+            {"ok": False, "error": "ALLOWED_EMAIL is not configured"}, status_code=503
+        )
     if not await asyncio.to_thread(proved.works):
         return JSONResponse({"ok": False, "error": "the proved rules do not run"}, status_code=503)
     return JSONResponse({"ok": True})
@@ -1423,7 +1430,7 @@ def with_user_context(app: ASGIApp) -> ASGIApp:
             except Exception as exc:
                 logger.warning("middleware: factory token lookup failed: %s", exc)
                 factory = None
-            if factory is not None:
+            if factory is not None and email_allowed(factory.get("email")):
                 _apply_user_context(factory["google_id"], factory["email"], factory["lachesis_uid"])
                 via_factory_token.set(True)
                 await app(scope, receive, send)

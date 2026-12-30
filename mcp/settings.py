@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import TypeGuard
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -43,5 +45,16 @@ class Settings(BaseSettings):
                 return "postgresql+psycopg2://" + self.database_url.removeprefix(scheme)
         return self.database_url
 
+    @property
+    def configured_allowed_email(self) -> str:
+        """Normalized ALLOWED_EMAIL, or empty string when unconfigured."""
+        return self.allowed_email.strip().lower()
+
 
 settings = Settings()
+
+
+def email_allowed(email: object) -> TypeGuard[str]:
+    """Return True only when ALLOWED_EMAIL is set and *email* matches it."""
+    allowed = settings.configured_allowed_email
+    return isinstance(email, str) and bool(allowed) and email.strip().lower() == allowed
