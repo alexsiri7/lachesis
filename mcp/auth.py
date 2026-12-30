@@ -56,3 +56,15 @@ def decode_jwt_ignoring_expiry(token: str) -> tuple[str, str, str | None] | None
     Returns (google_sub, email, lachesis_uid) or None if otherwise invalid.
     """
     return _decode_jwt(token, verify_exp=False)
+
+
+def session_id_of(token: str) -> str | None:
+    """The ``sid`` claim of a correctly signed token, expired or not; None without one."""
+    try:
+        payload = jwt.decode(
+            token, settings.secret_key, algorithms=["HS256"], options={"verify_exp": False}
+        )
+    except JWTError:
+        return None
+    sid = payload.get("sid")
+    return str(sid) if sid else None

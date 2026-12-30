@@ -2317,3 +2317,23 @@ async def test_create_repo_raises_on_other_refusals(httpx_mock: HTTPXMock) -> No
     )
     with pytest.raises(httpx.HTTPStatusError):
         await create_repo("x" * 101, description="d", private=True)
+
+
+@pytest.mark.parametrize(
+    "path", ["..", "../../../o/r/contents/x", "a/../b", "./x", "a\\b", "x\x00"]
+)
+def test_contents_url_refuses_paths_that_could_leave_the_repository(path: str) -> None:
+    with pytest.raises(ValueError, match="invalid repository path"):
+        github._contents_url("o/r", path)
+
+
+@pytest.mark.parametrize("repo", ["o", "o/..", "../user", "o/r/x", "o/r?x", "o/r#x"])
+def test_contents_url_refuses_a_malformed_repository(repo: str) -> None:
+    with pytest.raises(ValueError, match="invalid repository"):
+        github._contents_url(repo, "README.md")
+
+
+def test_contents_url_encodes_each_segment() -> None:
+    base = "https://api.github.com/repos/o/r/contents/"
+    assert github._contents_url("o/r", "docs/a b?#%2e.md") == f"{base}docs/a%20b%3F%23%252e.md"
+    assert github._contents_url("o/r", "") == base

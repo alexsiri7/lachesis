@@ -23,8 +23,11 @@ def _make_expired_jwt(
     sub: str = "google-sub",
     email: str = "user@example.com",
     lachesis_uid: str | None = None,
+    sid: str | None = None,
 ) -> str:
     payload: dict[str, object] = {"sub": sub, "email": email, "exp": int(time.time()) - 1}
+    if sid is not None:
+        payload["sid"] = sid
     if lachesis_uid is not None:
         payload["lachesis_uid"] = lachesis_uid
     return str(jose_jwt.encode(payload, SECRET, algorithm="HS256"))
@@ -75,9 +78,9 @@ def app():
 
 @pytest.mark.asyncio
 async def test_expired_token_with_valid_refresh_token_returns_200(app: object) -> None:
-    token = _make_expired_jwt(lachesis_uid="db-uuid-123")
-    rt_data = ("rt-token-abc", {"user_id": "google-sub", "lachesis_uid": "db-uuid-123"})
-    with patch("main._db.get_refresh_token_by_user_id", return_value=rt_data):
+    token = _make_expired_jwt(lachesis_uid="db-uuid-123", sid="session-1")
+    rt_data = {"user_id": "google-sub", "lachesis_uid": "db-uuid-123", "sid": "session-1"}
+    with patch("main._db.get_refresh_token_by_sid", return_value=rt_data) as lookup:
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",
@@ -92,14 +95,30 @@ async def test_expired_token_with_valid_refresh_token_returns_200(app: object) -
     new_token = resp.headers["x-lachesis-access-token"]
     payload = jose_jwt.decode(new_token, SECRET, algorithms=["HS256"])
     assert payload["sub"] == "google-sub"
+    assert payload["sid"] == "session-1"
+    lookup.assert_called_once_with("google-sub", "session-1")
+
+
+@pytest.mark.asyncio
+async def test_expired_token_without_a_session_is_not_refreshed(app: object) -> None:
+    token = _make_expired_jwt()
+    with patch("main._db.get_refresh_token_by_sid") as lookup:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.get("/mcp", headers={"Authorization": f"Bearer {token}"})
+    lookup.assert_not_called()
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "token_expired"
 
 
 @pytest.mark.asyncio
 async def test_expired_token_with_no_refresh_token_returns_401_with_actionable_message(
     app: object,
 ) -> None:
-    token = _make_expired_jwt()
-    with patch("main._db.get_refresh_token_by_user_id", return_value=None):
+    token = _make_expired_jwt(sid="rotated-away")
+    with patch("main._db.get_refresh_token_by_sid", return_value=None):
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",
@@ -132,7 +151,7 @@ async def test_invalid_token_returns_generic_401(app: object) -> None:
 @pytest.mark.asyncio
 async def test_valid_token_bypasses_refresh_logic(app: object) -> None:
     token = _make_valid_jwt()
-    with patch("main._db.get_refresh_token_by_user_id") as mock_rt:
+    with patch("main._db.get_refresh_token_by_sid") as mock_rt:
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",

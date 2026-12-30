@@ -237,3 +237,11 @@ async def test_contents_tools_are_registered_read_only() -> None:
     tools = {tool.name: tool for tool in await main.mcp.list_tools()}
     for name in ("read_file", "list_directory"):
         assert tools[name].annotations.readOnlyHint is True
+
+
+@pytest.mark.parametrize("read", [read_file, list_directory])
+async def test_a_path_cannot_leave_the_repository(httpx_mock: HTTPXMock, read) -> None:
+    with pytest.raises(ValueError, match="invalid repository path"):
+        await read("lachesis", "../../../other/private/contents/x")
+
+    assert httpx_mock.get_requests() == []

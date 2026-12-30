@@ -72,6 +72,22 @@ def _headers() -> dict[str, str]:
     }
 
 
+def _contents_url(repo: str, path: str) -> str:
+    """The Contents API URL of *path* in *repo*, refusing anything that could change
+    which repository or endpoint the request reaches: httpx resolves dot segments.
+    """
+    names = repo.split("/")
+    if len(names) != 2 or not all(
+        re.fullmatch(r"[A-Za-z0-9._-]+", n) and n not in (".", "..") for n in names
+    ):
+        raise ValueError(f"invalid repository: {repo!r}")
+    segments = [s for s in path.split("/") if s]
+    if "\\" in path or "\x00" in path or any(s in (".", "..") for s in segments):
+        raise ValueError(f"invalid repository path: {path!r}")
+    encoded = "/".join(quote(s, safe="") for s in segments)
+    return f"{_BASE_URL}/repos/{repo}/contents/{encoded}"
+
+
 async def list_files(repo: str, path: str, *, branch: str | None = None) -> list[dict[str, Any]]:
     """List files at *path* in *repo*. Returns ``[]`` on 404.
 
@@ -82,7 +98,7 @@ async def list_files(repo: str, path: str, *, branch: str | None = None) -> list
     params = {"ref": branch} if branch else {}
     async with _client() as http:
         resp = await http.get(
-            f"{_BASE_URL}/repos/{repo}/contents/{path}",
+            _contents_url(repo, path),
             headers=_headers(),
             params=params,
         )
@@ -109,7 +125,7 @@ async def get_file(repo: str, path: str, *, branch: str | None = None) -> tuple[
     params = {"ref": branch} if branch else {}
     async with _client() as http:
         resp = await http.get(
-            f"{_BASE_URL}/repos/{repo}/contents/{path}",
+            _contents_url(repo, path),
             headers=_headers(),
             params=params,
         )
@@ -147,7 +163,7 @@ async def get_contents(
     params = {"ref": ref} if ref else {}
     async with _client() as http:
         resp = await http.get(
-            f"{_BASE_URL}/repos/{repo}/contents/{quote(path)}",
+            _contents_url(repo, path),
             headers=_headers(),
             params=params,
         )
@@ -169,7 +185,7 @@ async def get_raw_file(repo: str, path: str, *, ref: str | None = None) -> bytes
     params = {"ref": ref} if ref else {}
     async with _client(timeout=30.0) as http:
         resp = await http.get(
-            f"{_BASE_URL}/repos/{repo}/contents/{quote(path)}",
+            _contents_url(repo, path),
             headers={**_headers(), "Accept": "application/vnd.github.raw+json"},
             params=params,
         )
@@ -199,7 +215,7 @@ async def create_file(
         payload["branch"] = branch
     async with _client() as http:
         resp = await http.put(
-            f"{_BASE_URL}/repos/{repo}/contents/{path}",
+            _contents_url(repo, path),
             headers=_headers(),
             json=payload,
         )
@@ -708,7 +724,7 @@ async def update_file(
         payload["branch"] = branch
     async with _client() as http:
         resp = await http.put(
-            f"{_BASE_URL}/repos/{repo}/contents/{path}",
+            _contents_url(repo, path),
             headers=_headers(),
             json=payload,
         )
@@ -737,7 +753,7 @@ async def delete_file(
     async with _client() as http:
         resp = await http.request(
             "DELETE",
-            f"{_BASE_URL}/repos/{repo}/contents/{path}",
+            _contents_url(repo, path),
             headers=_headers(),
             json=payload,
         )
