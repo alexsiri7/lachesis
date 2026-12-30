@@ -59,10 +59,14 @@ def _base_url() -> str:
     return settings.mcp_base_url.rstrip("/")
 
 
-def create_jwt(user_id: str, email: str | None, lachesis_uid: str | None = None) -> str:
+def create_jwt(
+    user_id: str, email: str | None, lachesis_uid: str | None = None, *, sid: str | None = None
+) -> str:
     """Mint an HS256 JWT signed with ``settings.secret_key``.
 
     If *lachesis_uid* is provided it is embedded as the ``lachesis_uid`` claim.
+    *sid* ties the token to the refresh token issued with it; only a token carrying
+    one is refreshed automatically once expired.
     """
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
@@ -74,6 +78,8 @@ def create_jwt(user_id: str, email: str | None, lachesis_uid: str | None = None)
         payload["email"] = email
     if lachesis_uid:
         payload["lachesis_uid"] = lachesis_uid
+    if sid:
+        payload["sid"] = sid
     return str(jwt.encode(payload, settings.secret_key, algorithm="HS256"))
 
 
@@ -115,7 +121,8 @@ def _issue_token_response(
     if not settings.secret_key:
         raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
 
-    access_token = create_jwt(user_id, email, lachesis_uid)
+    sid = secrets.token_urlsafe(16)
+    access_token = create_jwt(user_id, email, lachesis_uid, sid=sid)
     refresh_token = secrets.token_urlsafe(32)
     expires_at = datetime.now(UTC) + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS)
     _db.upsert_refresh_token(
@@ -126,6 +133,7 @@ def _issue_token_response(
             "lachesis_uid": lachesis_uid,
             "client_id": client_id,
             "scope": scope,
+            "sid": sid,
         },
         expires_at,
     )

@@ -24,6 +24,7 @@ from auth import (
     current_user_id,
     decode_jwt_ignoring_expiry,
     resolve_user_id_from_jwt,
+    session_id_of,
     via_factory_token,
 )
 from settings import settings
@@ -1433,19 +1434,19 @@ def with_user_context(app: ASGIApp) -> ASGIApp:
             decoded = decode_jwt_ignoring_expiry(token)
             if decoded is not None:
                 user_id, email, lachesis_uid = decoded
-                # Look up a valid refresh token for this user
+                # Only the refresh token issued with this access token may renew it
+                sid = session_id_of(token)
                 try:
-                    rt = _db.get_refresh_token_by_user_id(user_id)
+                    rt_data = _db.get_refresh_token_by_sid(user_id, sid) if sid else None
                 except Exception as exc:
                     logger.warning(
                         "middleware: refresh token lookup failed for sub=%s: %s", user_id, exc
                     )
-                    rt = None
-                if rt is not None:
-                    _, rt_data = rt
+                    rt_data = None
+                if sid and rt_data is not None:
                     if not lachesis_uid:
                         lachesis_uid = rt_data.get("lachesis_uid")
-                    new_access_token = create_jwt(user_id, email, lachesis_uid)
+                    new_access_token = create_jwt(user_id, email, lachesis_uid, sid=sid)
                     _apply_user_context(user_id, email, lachesis_uid)
                     logger.info("middleware: auto-refreshed expired token for sub=%s", user_id)
 

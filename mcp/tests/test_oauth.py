@@ -422,6 +422,8 @@ async def test_token_endpoint_authorization_code_calls_upsert_refresh_token(
     _rt, rt_data, _expires = mock_upsert.call_args[0]
     assert rt_data["user_id"] == "uid123"
     assert rt_data["email"] == "allowed@example.com"
+    claims = jose_jwt.get_unverified_claims(resp.json()["access_token"])
+    assert rt_data["sid"] == claims["sid"]
 
 
 @pytest.mark.asyncio

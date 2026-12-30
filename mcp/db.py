@@ -340,21 +340,20 @@ def delete_refresh_token(token: str) -> None:
         conn.execute(sql, {"token": token})
 
 
-def get_refresh_token_by_user_id(user_id: str) -> tuple[str, dict[str, Any]] | None:
-    """Return the most recent valid refresh token for a given Google sub ID, or None."""
+def get_refresh_token_by_sid(user_id: str, sid: str) -> dict[str, Any] | None:
+    """Return the data of the live refresh token of session *sid*, or None."""
     sql = text(
         """
-        SELECT token, data FROM lachesis_refresh_tokens
-        WHERE data->>'user_id' = :user_id AND expires_at > now()
-        ORDER BY created_at DESC LIMIT 1
+        SELECT data FROM lachesis_refresh_tokens
+        WHERE data->>'sid' = :sid AND data->>'user_id' = :user_id AND expires_at > now()
         """
     )
     with _engine().connect() as conn:
-        result = conn.execute(sql, {"user_id": user_id})
+        result = conn.execute(sql, {"sid": sid, "user_id": user_id})
         row = result.mappings().first()
     if row is None:
         return None
-    return str(row["token"]), dict(row["data"])
+    return dict(row["data"])
 
 
 def list_active_refresh_tokens() -> list[dict[str, Any]]:
