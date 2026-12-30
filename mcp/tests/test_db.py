@@ -1257,3 +1257,28 @@ def test_judge_experiment_says_why_it_judged_nothing(found: dict | None, message
     engine.begin.return_value.__enter__.return_value = conn
     with patch("db._engine", return_value=engine), pytest.raises(ValueError, match=message):
         db.judge_experiment("uid", 1, 6, "extended", "Why.", datetime(2026, 10, 10, tzinfo=UTC))
+
+
+@pytest.mark.parametrize("sid", ["session-1", None])
+def test_delete_web_sessions_scopes_to_web_client_and_user(sid: str | None) -> None:
+    mock = _mock_engine([])
+    with patch("db._engine", return_value=mock):
+        db.delete_web_sessions("google-sub", sid)
+
+    sql = " ".join(str(mock.begin.return_value.execute.call_args[0][0]).split())
+    params = mock.begin.return_value.execute.call_args[0][1]
+    assert "data->>'client_id' = :client_id" in sql
+    assert "data->>'user_id' = :user_id" in sql
+    assert "CAST(:sid AS text) IS NULL OR data->>'sid' = :sid" in sql
+    assert params == {"client_id": db.WEB_CLIENT_ID, "user_id": "google-sub", "sid": sid}
+
+
+def test_list_active_refresh_tokens_excludes_web_sessions() -> None:
+    mock = _mock_engine([])
+    with patch("db._engine", return_value=mock):
+        assert db.list_active_refresh_tokens() == []
+
+    sql = " ".join(str(mock.connect.return_value.execute.call_args[0][0]).split())
+    params = mock.connect.return_value.execute.call_args[0][1]
+    assert "data->>'client_id' IS DISTINCT FROM :web" in sql
+    assert params == {"web": db.WEB_CLIENT_ID}

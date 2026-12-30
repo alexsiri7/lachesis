@@ -8,8 +8,8 @@ Tables (all namespaced lachesis_):
                             and whether its plan lacks auto-merge
   lachesis_oauth_clients  — persisted OAuth client registrations (unused rows purged after
                             7 days when no refresh token exists within 30 days of registration)
-  lachesis_refresh_tokens — persisted refresh tokens (with expiry; expired rows purged 30 days
-                            after issue)
+  lachesis_refresh_tokens — persisted refresh tokens and web sessions (with expiry; expired rows
+                            purged 30 days after issue)
   lachesis_backlog        — per-repo backlog flags (interrupt)
   lachesis_focus          — the repositories and milestones the author has focused on
   lachesis_ntfy_config    — per-account ntfy server, topic and token
@@ -300,6 +300,9 @@ def get_oauth_client(client_id: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
+WEB_CLIENT_ID = "web"
+
+
 def token_hash(token: str) -> str:
     """Return the SHA-256 hex digest used to store and match opaque tokens."""
     return hashlib.sha256(token.encode()).hexdigest()
@@ -419,17 +422,31 @@ def get_refresh_token_by_sid(user_id: str, sid: str) -> dict[str, Any] | None:
     return dict(row["data"])
 
 
+def delete_web_sessions(user_id: str, sid: str | None = None) -> None:
+    """Delete web sessions for *user_id*, or only the session matching *sid*."""
+    sql = text(
+        """
+        DELETE FROM lachesis_refresh_tokens
+        WHERE data->>'client_id' = :client_id
+          AND data->>'user_id' = :user_id
+          AND (CAST(:sid AS text) IS NULL OR data->>'sid' = :sid)
+        """
+    )
+    with _engine().begin() as conn:
+        conn.execute(sql, {"client_id": WEB_CLIENT_ID, "user_id": user_id, "sid": sid})
+
+
 def list_active_refresh_tokens() -> list[dict[str, Any]]:
-    """Return all non-expired refresh tokens, ordered by expiry (soonest first)."""
+    """Return all non-expired MCP refresh tokens (excluding web sessions), soonest first."""
     sql = text(
         """
         SELECT token, data, expires_at FROM lachesis_refresh_tokens
-        WHERE expires_at > now()
+        WHERE expires_at > now() AND data->>'client_id' IS DISTINCT FROM :web
         ORDER BY expires_at ASC
         """
     )
     with _engine().connect() as conn:
-        result = conn.execute(sql)
+        result = conn.execute(sql, {"web": WEB_CLIENT_ID})
         rows = result.mappings().all()
     return [
         {"token": str(r["token"]), "data": dict(r["data"]), "expires_at": r["expires_at"]}
