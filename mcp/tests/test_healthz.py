@@ -26,13 +26,13 @@ def test_healthz_ok(client: TestClient) -> None:
 
 
 def test_healthz_db_failure(client: TestClient) -> None:
-    """Returns 503 and db=<error> when ping raises."""
+    """Returns 503 and fixed db='unavailable' without exposing exception text."""
     with patch("main._db.ping", side_effect=Exception("connection refused")):
         resp = client.get("/healthz")
     assert resp.status_code == 503
     body = resp.json()
-    assert body["ok"] is False
-    assert "connection refused" in body["db"]
+    assert body == {"ok": False, "db": "unavailable"}
+    assert "connection refused" not in resp.text
 
 
 def test_ping(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
