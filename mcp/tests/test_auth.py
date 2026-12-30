@@ -50,21 +50,27 @@ def test_resolve_returns_none_for_wrong_email(monkeypatch: pytest.MonkeyPatch) -
     assert resolve_user_id_from_jwt(token) is None
 
 
-@pytest.mark.parametrize("allowed", ["", "   "])
-def test_resolve_returns_none_when_allowed_email_empty(
-    monkeypatch: pytest.MonkeyPatch, allowed: str
-) -> None:
+def test_resolve_returns_none_when_allowed_email_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("auth.settings.secret_key", SECRET)
-    monkeypatch.setattr("auth.settings.allowed_email", allowed)
+    monkeypatch.setattr("auth.settings.allowed_email", "")
     token = _make_jwt("google-sub", "user@example.com")
     assert resolve_user_id_from_jwt(token) is None
 
 
-def test_resolve_accepts_mixed_case_email(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("allowed", "claim"),
+    [
+        ("  User@Example.COM  ", "user@example.com"),
+        ("user@example.com", "User@Example.COM"),
+    ],
+)
+def test_resolve_accepts_mixed_case_email(
+    monkeypatch: pytest.MonkeyPatch, allowed: str, claim: str
+) -> None:
     monkeypatch.setattr("auth.settings.secret_key", SECRET)
-    monkeypatch.setattr("auth.settings.allowed_email", "User@Example.COM")
-    token = _make_jwt("google-sub", "user@example.com")
-    assert resolve_user_id_from_jwt(token) == ("google-sub", "user@example.com", None)
+    monkeypatch.setattr("auth.settings.allowed_email", allowed)
+    token = _make_jwt("google-sub", claim)
+    assert resolve_user_id_from_jwt(token) == ("google-sub", claim, None)
 
 
 def test_resolve_returns_none_for_invalid_token(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -155,13 +161,4 @@ def test_decode_jwt_ignoring_expiry_returns_none_for_wrong_email(
     monkeypatch.setattr("auth.settings.secret_key", SECRET)
     monkeypatch.setattr("auth.settings.allowed_email", "user@example.com")
     token = _make_expired_jwt("google-sub", "attacker@evil.com")
-    assert decode_jwt_ignoring_expiry(token) is None
-
-
-def test_decode_jwt_ignoring_expiry_returns_none_when_allowed_email_empty(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("auth.settings.secret_key", SECRET)
-    monkeypatch.setattr("auth.settings.allowed_email", "")
-    token = _make_expired_jwt("google-sub", "user@example.com")
     assert decode_jwt_ignoring_expiry(token) is None

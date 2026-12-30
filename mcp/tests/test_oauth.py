@@ -525,6 +525,7 @@ async def test_token_endpoint_refresh_token_grant_returns_new_tokens(
 ) -> None:
     """grant_type=refresh_token with a valid token returns new access_token and refresh_token."""
     monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
     with (
         patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
         patch("oauth._db.delete_refresh_token"),
@@ -551,6 +552,7 @@ async def test_token_endpoint_refresh_token_grant_rotates_old_token(
 ) -> None:
     """Old refresh token is deleted (rotated out) when a new one is issued."""
     monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
     with (
         patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
         patch("oauth._db.delete_refresh_token") as mock_delete,
@@ -565,6 +567,32 @@ async def test_token_endpoint_refresh_token_grant_rotates_old_token(
                 data={"grant_type": "refresh_token", "refresh_token": "old-rt-abc"},
             )
     mock_delete.assert_called_once_with("old-rt-abc")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", ["", "other@example.com"])
+async def test_token_endpoint_refresh_token_grant_rejects_disallowed_email(
+    app: object, monkeypatch: pytest.MonkeyPatch, allowed: str
+) -> None:
+    """Refresh grant fails with 400 and preserves the stored token when email is not allowed."""
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", allowed)
+    with (
+        patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
+        patch("oauth._db.delete_refresh_token") as mock_delete,
+        patch("oauth._db.upsert_refresh_token") as mock_upsert,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": "old-rt-abc"},
+            )
+    assert resp.status_code == 400
+    mock_delete.assert_not_called()
+    mock_upsert.assert_not_called()
 
 
 @pytest.mark.asyncio

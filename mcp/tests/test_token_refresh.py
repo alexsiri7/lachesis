@@ -151,6 +151,43 @@ async def test_expired_token_rejected_when_allowed_email_empty(
 
 
 @pytest.mark.asyncio
+async def test_factory_token_accepted_when_email_allowed(app: object) -> None:
+    factory_row = {
+        "google_id": "google-sub",
+        "email": "user@example.com",
+        "lachesis_uid": "db-uuid-123",
+    }
+    with patch("main._db.resolve_factory_token", return_value=factory_row):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.get("/mcp", headers={"Authorization": "Bearer lft_valid"})
+    assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", ["", "other@example.com"])
+async def test_factory_token_rejected_when_email_not_allowed(
+    app: object, monkeypatch: pytest.MonkeyPatch, allowed: str
+) -> None:
+    monkeypatch.setattr("main.settings.allowed_email", allowed)
+    factory_row = {
+        "google_id": "google-sub",
+        "email": "user@example.com",
+        "lachesis_uid": "db-uuid-123",
+    }
+    with patch("main._db.resolve_factory_token", return_value=factory_row):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.get("/mcp", headers={"Authorization": "Bearer lft_valid"})
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "unauthorized"
+
+
+@pytest.mark.asyncio
 async def test_invalid_token_returns_generic_401(app: object) -> None:
     async with httpx.AsyncClient(
         transport=ASGITransport(app=app),  # type: ignore[arg-type]

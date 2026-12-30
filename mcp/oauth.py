@@ -597,6 +597,8 @@ def register_routes(mcp_obj: FastMCP) -> None:
             session = _db.get_refresh_token(refresh_token)
             if not session:
                 raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
+            if not email_allowed(session.get("email")):
+                raise HTTPException(status_code=400, detail="Email is not in allowlist")
             _db.delete_refresh_token(refresh_token)
             return _issue_token_response(
                 session["user_id"],

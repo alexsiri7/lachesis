@@ -1,8 +1,8 @@
 """Bearer token auth for the Lachesis MCP server.
 
-Single-user: token must be a valid HS256 JWT whose 'sub' matches the
-ALLOWED_EMAIL env var. The resolved user_id is stored in a ContextVar
-populated by the ASGI middleware in main.py.
+Single-user: token must be a valid HS256 JWT whose 'email' claim matches
+ALLOWED_EMAIL. The resolved user_id is stored in a ContextVar populated
+by the ASGI middleware in main.py.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ def _decode_jwt(token: str, verify_exp: bool = True) -> tuple[str, str, str | No
     if not sub:
         return None
     email = payload.get("email")
-    if not isinstance(email, str) or not email_allowed(email):
+    if not email_allowed(email):
         return None
     lachesis_uid = payload.get("lachesis_uid")
     return str(sub), email, (str(lachesis_uid) if lachesis_uid else None)

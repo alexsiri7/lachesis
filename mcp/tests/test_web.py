@@ -99,17 +99,6 @@ def test_get_web_user_status_missing_wrong_email(monkeypatch: pytest.MonkeyPatch
     assert payload is None
 
 
-def test_get_web_user_status_missing_when_allowed_email_empty(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
-    monkeypatch.setattr("web.settings.allowed_email", "")
-    token = _make_jwt(_TEST_EMAIL)
-    status, payload = _get_web_user_status(_make_request(token))
-    assert status == "missing"
-    assert payload is None
-
-
 # ---------------------------------------------------------------------------
 # web_index expired-session route tests
 # ---------------------------------------------------------------------------

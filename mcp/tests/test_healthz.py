@@ -35,23 +35,39 @@ def test_healthz_db_failure(client: TestClient) -> None:
     assert "connection refused" in body["db"]
 
 
-def test_ping(client: TestClient) -> None:
+def test_ping(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """Returns 200 without touching the DB."""
+    monkeypatch.setattr("main.settings.allowed_email", "user@example.com")
     resp = client.get("/ping")
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
 
 
-def test_ping_fails_where_the_proved_rules_cannot_run(client: TestClient) -> None:
+def test_ping_fails_where_the_proved_rules_cannot_run(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A deployment that cannot answer them must not replace the one that can."""
+    monkeypatch.setattr("main.settings.allowed_email", "user@example.com")
     with patch("main.proved.works", return_value=False):
         resp = client.get("/ping")
     assert resp.status_code == 503
     assert resp.json()["ok"] is False
 
 
-def test_ping_no_auth_required(client: TestClient) -> None:
+@pytest.mark.parametrize("allowed", ["", "   "])
+def test_ping_fails_when_allowed_email_empty(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, allowed: str
+) -> None:
+    """A deployment without ALLOWED_EMAIL must fail the health check."""
+    monkeypatch.setattr("main.settings.allowed_email", allowed)
+    resp = client.get("/ping")
+    assert resp.status_code == 503
+    assert resp.json()["ok"] is False
+
+
+def test_ping_no_auth_required(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     """Liveness probe must succeed even with an invalid/missing bearer token."""
+    monkeypatch.setattr("main.settings.allowed_email", "user@example.com")
     resp = client.get("/ping", headers={"Authorization": "Bearer invalid-token"})
     assert resp.status_code == 200
     assert resp.json()["ok"] is True
