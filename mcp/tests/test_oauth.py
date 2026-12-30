@@ -73,6 +73,46 @@ async def testexchange_google_code_rejects_wrong_email(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
+async def testexchange_google_code_rejects_when_allowed_email_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("oauth.settings.google_client_id", "cid")
+    monkeypatch.setattr("oauth.settings.google_client_secret", "csecret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "")
+
+    from oauth import exchange_google_code
+
+    with respx.mock:
+        respx.post("https://oauth2.googleapis.com/token").mock(
+            return_value=httpx.Response(200, json={"id_token": _make_id_token("anyone@evil.com")})
+        )
+        result = await exchange_google_code("authcode", "https://server/oauth/callback")
+
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def testexchange_google_code_accepts_mixed_case_email(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("oauth.settings.google_client_id", "cid")
+    monkeypatch.setattr("oauth.settings.google_client_secret", "csecret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "Allowed@Example.COM")
+
+    from oauth import exchange_google_code
+
+    with respx.mock:
+        respx.post("https://oauth2.googleapis.com/token").mock(
+            return_value=httpx.Response(
+                200, json={"id_token": _make_id_token("allowed@example.com")}
+            )
+        )
+        result = await exchange_google_code("authcode", "https://server/oauth/callback")
+
+    assert result == {"id": "uid123", "email": "allowed@example.com"}
+
+
+@pytest.mark.asyncio
 async def testexchange_google_code_rejects_unverified_email(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

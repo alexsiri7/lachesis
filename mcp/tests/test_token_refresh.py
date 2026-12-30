@@ -134,6 +134,23 @@ async def test_expired_token_with_no_refresh_token_returns_401_with_actionable_m
 
 
 @pytest.mark.asyncio
+async def test_expired_token_rejected_when_allowed_email_empty(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("auth.settings.allowed_email", "")
+    token = _make_expired_jwt(sid="session-1")
+    with patch("main._db.get_refresh_token_by_sid") as lookup:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.get("/mcp", headers={"Authorization": f"Bearer {token}"})
+    lookup.assert_not_called()
+    assert resp.status_code == 401
+    assert resp.json()["error"] == "unauthorized"
+
+
+@pytest.mark.asyncio
 async def test_invalid_token_returns_generic_401(app: object) -> None:
     async with httpx.AsyncClient(
         transport=ASGITransport(app=app),  # type: ignore[arg-type]

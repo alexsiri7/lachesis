@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from jose import jwt
 from jose.exceptions import JWTError
 
-from settings import settings
+from settings import email_allowed, settings
 
 current_user_id: ContextVar[str] = ContextVar("current_user_id")
 # default=None because lachesis_uid is conditionally set — consumers must handle None
@@ -32,8 +32,8 @@ def _decode_jwt(token: str, verify_exp: bool = True) -> tuple[str, str, str | No
     sub = payload.get("sub")
     if not sub:
         return None
-    email = payload.get("email", "")
-    if settings.allowed_email and email != settings.allowed_email:
+    email = payload.get("email")
+    if not isinstance(email, str) or not email_allowed(email):
         return None
     lachesis_uid = payload.get("lachesis_uid")
     return str(sub), email, (str(lachesis_uid) if lachesis_uid else None)

@@ -45,3 +45,9 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def email_allowed(email: str | None) -> bool:
+    """Return True only when ALLOWED_EMAIL is set and *email* matches it."""
+    allowed = settings.allowed_email.strip().lower()
+    return isinstance(email, str) and bool(allowed) and email.strip().lower() == allowed

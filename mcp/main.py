@@ -60,6 +60,9 @@ if settings.sentry_dsn:
         environment="production",
     )
 
+if not settings.allowed_email.strip():
+    logger.error("ALLOWED_EMAIL is not configured; refusing all Google sign-ins and JWTs")
+
 # ---------------------------------------------------------------------------
 # Transport security
 # ---------------------------------------------------------------------------
