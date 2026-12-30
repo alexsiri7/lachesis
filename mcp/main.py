@@ -1242,7 +1242,7 @@ async def healthz(request: Request) -> JSONResponse:
         db_status = "ok"
     except Exception as exc:
         logger.warning("healthz: db ping failed: %s", exc, exc_info=True)
-        db_status = str(exc)
+        db_status = "unavailable"
     ok = db_status == "ok"
     return JSONResponse({"ok": ok, "db": db_status}, status_code=200 if ok else 503)
 
