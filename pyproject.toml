@@ -1,0 +1,6 @@
+[tool.uv]
+# Wheels only: building an sdist would download build tools uv.lock does not pin.
+no-build = true
+
+[tool.uv.workspace]
+members = ["mcp"]
