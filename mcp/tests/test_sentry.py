@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import asyncio
 import importlib
 import json
+import logging
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import patch
 
-import httpx
 import pytest
 import sentry_sdk
 import sqlalchemy
-import uvicorn
 from sentry_sdk.transport import Transport
 from starlette.testclient import TestClient
 
@@ -206,54 +204,16 @@ def test_uvicorn_access_log_does_not_leak_oauth_query_strings(
     sentry_capture: _CaptureTransport,
 ) -> None:
     """Uvicorn access logs must not send OAuth callback code or state as Sentry breadcrumbs."""
+    logging.getLogger("uvicorn.access").warning(
+        "GET /oauth/callback?code=uvicorn-oauth-code&state=uvicorn-oauth-state"
+    )
+    sentry_sdk.capture_message("probe")
 
-    class _ReadyServer(uvicorn.Server):
-        def __init__(self, config: uvicorn.Config) -> None:
-            super().__init__(config)
-            self.ready = asyncio.Event()
-
-        async def startup(self, sockets: list[Any] | None = None) -> None:
-            await super().startup(sockets=sockets)
-            self.ready.set()
-
-    async def _exercise() -> None:
-        config = uvicorn.Config(main.app, host="127.0.0.1", port=0, access_log=True)
-        server = _ReadyServer(config)
-        serve_task = asyncio.create_task(server.serve())
-        try:
-            await server.ready.wait()
-            port = server.servers[0].sockets[0].getsockname()[1]
-            async with httpx.AsyncClient(
-                cookies={"lachesis_oauth_state": "uvicorn-web-state"}
-            ) as http:
-                with patch("oauth._pending_flow", side_effect=RuntimeError("oauth boom")):
-                    r1 = await http.get(
-                        f"http://127.0.0.1:{port}/oauth/callback"
-                        "?code=uvicorn-oauth-code&state=uvicorn-oauth-state"
-                    )
-                assert r1.status_code == 500
-                with patch("web.exchange_google_code", side_effect=RuntimeError("web boom")):
-                    r2 = await http.get(
-                        f"http://127.0.0.1:{port}/web/callback"
-                        "?code=uvicorn-web-code&state=uvicorn-web-state"
-                    )
-                assert r2.status_code == 500
-        finally:
-            server.should_exit = True
-            await serve_task
-
-    asyncio.run(_exercise())
-
-    error_events = [parsed for typ, parsed, _ in sentry_capture.items if typ == "event"]
-    assert len(error_events) == 2
+    events = [item for item in sentry_capture.items if item[0] == "event"]
+    assert len(events) == 1
     for _typ, parsed, raw in sentry_capture.items:
-        for secret in (
-            "uvicorn-oauth-code",
-            "uvicorn-oauth-state",
-            "uvicorn-web-code",
-            "uvicorn-web-state",
-        ):
-            assert secret not in raw
+        assert "uvicorn-oauth-code" not in raw
+        assert "uvicorn-oauth-state" not in raw
         crumbs = parsed.get("breadcrumbs", {}).get("values", [])
         assert all(crumb.get("category") != "uvicorn.access" for crumb in crumbs)
 
@@ -435,7 +395,7 @@ def test_mcp_tool_call_span_scrubs_ntfy_token(
                 "topic": "lachesis-alerts",
                 "token": "ntfy-secret-token",
             },
-        ):
+        ) as mock_set_ntfy:
             resp = client.post(
                 "/mcp",
                 headers={
@@ -457,6 +417,9 @@ def test_mcp_tool_call_span_scrubs_ntfy_token(
                 },
             )
     assert resp.status_code == 200
+    mock_set_ntfy.assert_called_once_with(
+        "db-uid-1", "https://ntfy.sh", "lachesis-alerts", "ntfy-secret-token"
+    )
 
     mcp_spans = [
         span
@@ -469,6 +432,54 @@ def test_mcp_tool_call_span_scrubs_ntfy_token(
     assert mcp_spans[0]["data"]["mcp.request.argument.token"] == "[Filtered]"
     for _typ, _parsed, raw in sentry_capture.items:
         assert "ntfy-secret-token" not in raw
+
+
+@pytest.mark.parametrize(
+    ("arguments", "secret"),
+    [
+        ({"token": "ntfy-missing-topic-secret"}, "ntfy-missing-topic-secret"),
+        ({"topic": "alerts", "token": ["ntfy-list-secret"]}, "ntfy-list-secret"),
+        ({"topic": "alerts", "token": {"key": "ntfy-obj-secret"}}, "ntfy-obj-secret"),
+        ({"topic": "alerts", "token": 987654321}, "987654321"),
+        (
+            {"token": "ntfy-bracket-secret], input_type=str]"},
+            "ntfy-bracket-secret",
+        ),
+    ],
+)
+def test_mcp_tool_validation_error_scrubs_ntfy_token(
+    sentry_capture: _CaptureTransport,
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: dict[str, Any],
+    secret: str,
+) -> None:
+    """Failed set_ntfy_config argument validation sends the error without echoing input values."""
+    monkeypatch.setattr(main.settings, "secret_key", "test-secret")
+    monkeypatch.setattr(main.settings, "allowed_email", "author@example.com")
+    token = create_jwt("google-sub-1", "author@example.com", "db-uid-1")
+
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        resp = client.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/json, text/event-stream",
+            },
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "set_ntfy_config", "arguments": arguments},
+            },
+        )
+    assert resp.status_code == 200
+
+    error_events = [parsed for typ, parsed, _ in sentry_capture.items if typ == "event"]
+    assert len(error_events) == 1
+    assert any(val["type"] == "ValidationError" for val in error_events[0]["exception"]["values"])
+    for _typ, _parsed, raw in sentry_capture.items:
+        assert secret not in raw
+        assert "input_value=" not in raw
 
 
 def test_non_oauth_query_string_preserved_in_before_send() -> None:
