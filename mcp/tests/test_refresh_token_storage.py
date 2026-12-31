@@ -369,32 +369,38 @@ def _backdate_token(engine: Engine, raw_token: str, age: timedelta) -> None:
 
 
 def test_purge_oauth_records_removes_unused_clients_and_expired_tokens(
-    pg_refresh_table: Engine,
+    pg_refresh_table: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret-key-at-least-32-bytes")
+
     _insert_client(pg_refresh_table, "unused_8d", timedelta(days=8))
     _insert_client(pg_refresh_table, "unused_1d", timedelta(days=1))
     _insert_client(pg_refresh_table, "live_10d", timedelta(days=10))
     _insert_client(pg_refresh_table, "old_used_60d", timedelta(days=60))
 
-    live_tok = "live-tok-" + secrets.token_urlsafe(8)
-    db.upsert_refresh_token(
-        live_tok,
-        {"user_id": "u1", "client_id": "live_10d", "grant": "g1", "sid": "s1"},
-        datetime.now(UTC) + timedelta(days=20),
-    )
+    live_resp = oauth._issue_token_response("u1", "u@example.com", "live_10d", "mcp")
+    live_tok = json.loads(bytes(live_resp.body))["refresh_token"]
     _backdate_token(pg_refresh_table, live_tok, timedelta(days=10))
 
-    expired_tok = "expired-tok-" + secrets.token_urlsafe(8)
+    expired_tok_1 = "expired-tok-1-" + secrets.token_urlsafe(8)
     db.upsert_refresh_token(
-        expired_tok,
+        expired_tok_1,
         {"user_id": "u1", "client_id": "old_used_60d", "grant": "g2", "sid": "s2"},
         datetime.now(UTC) - timedelta(days=1),
     )
-    _backdate_token(pg_refresh_table, expired_tok, timedelta(days=31))
+    _backdate_token(pg_refresh_table, expired_tok_1, timedelta(days=31))
+
+    expired_tok_2 = "expired-tok-2-" + secrets.token_urlsafe(8)
+    db.upsert_refresh_token(
+        expired_tok_2,
+        {"user_id": "u1", "client_id": "old_used_60d", "grant": "g3", "sid": "s3"},
+        datetime.now(UTC) - timedelta(days=5),
+    )
+    _backdate_token(pg_refresh_table, expired_tok_2, timedelta(days=35))
 
     assert db.purge_oauth_records(
         oauth.UNUSED_CLIENT_TTL_SECONDS, oauth.REFRESH_TOKEN_TTL_SECONDS
-    ) == (1, 1)
+    ) == (1, 2)
     assert db.purge_oauth_records(
         oauth.UNUSED_CLIENT_TTL_SECONDS, oauth.REFRESH_TOKEN_TTL_SECONDS
     ) == (0, 0)
@@ -417,7 +423,31 @@ def test_revoked_session_keeps_client_and_blocks_replay_across_purge(
     _backdate_token(pg_refresh_table, revoked_tok, timedelta(days=10))
 
     assert db.revoke_refresh_grant("u1", "g1", "other", 60) is True
+    with pg_refresh_table.connect() as conn:
+        row = (
+            conn.execute(
+                text(
+                    "SELECT expires_at, created_at FROM lachesis_refresh_tokens WHERE token = :tok"
+                ),
+                {"tok": db.token_hash(revoked_tok)},
+            )
+            .mappings()
+            .one()
+        )
+    assert row["expires_at"] == row["created_at"]
+
     assert db.get_refresh_token(revoked_tok) is None
+    assert db.get_refresh_token_by_sid("u1", "s1") is None
+    assert db.list_active_refresh_tokens() == []
+    assert (
+        db.rotate_refresh_token(
+            revoked_tok,
+            "rotated-" + secrets.token_urlsafe(8),
+            {"user_id": "u1", "client_id": "revoked_10d", "grant": "g1", "sid": "s2"},
+            datetime.now(UTC) + timedelta(days=30),
+        )
+        is False
+    )
     assert db.revoke_refresh_grant("u1", "g1", "other", 60) is False
 
     assert db.purge_oauth_records(

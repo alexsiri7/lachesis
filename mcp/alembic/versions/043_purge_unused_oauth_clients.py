@@ -1,4 +1,4 @@
-"""Purge existing OAuth clients that never completed a sign-in
+"""Purge existing OAuth clients older than 7 days with no refresh token row
 
 Revision ID: 043
 Revises: 042
@@ -17,8 +17,11 @@ down_revision: str | None = "042"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-# Valid only before the first refresh-token purge removes expired rows, because a missing
-# token row is treated as never used at any age; do not re-run by hand later.
+# Deletes every client older than 7 days that has no row in lachesis_refresh_tokens:
+# both clients that never signed in and clients whose session was revoked by pre-change
+# code (which deleted the token row) and did not sign in again. Those revoked clients
+# cannot be distinguished in SQL, are deleted too, and must register again. Valid only
+# before the first refresh-token purge removes expired rows; do not re-run by hand later.
 PURGE_UNUSED_CLIENTS = """
 DELETE FROM lachesis_oauth_clients c
 WHERE c.created_at <= now() - interval '7 days'
