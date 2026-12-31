@@ -48,6 +48,7 @@ callers always get the current row back.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import datetime, timedelta
@@ -297,22 +298,28 @@ def get_oauth_client(client_id: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
+def token_hash(token: str) -> str:
+    """Return the SHA-256 hex digest used to store and match opaque tokens."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def upsert_refresh_token(token: str, data: dict[str, Any], expires_at: datetime) -> None:
-    """Persist a refresh token with its expiry. Idempotent."""
+    """Persist the SHA-256 hash of a refresh token with its expiry. Idempotent."""
     sql = text(
         """
         INSERT INTO lachesis_refresh_tokens (token, data, expires_at)
         VALUES (:token, CAST(:data AS jsonb), :expires_at)
         ON CONFLICT (token) DO UPDATE
             SET data = EXCLUDED.data,
-                expires_at = EXCLUDED.expires_at
+                expires_at = EXCLUDED.expires_at,
+                created_at = now()
         """
     )
     with _engine().begin() as conn:
         conn.execute(
             sql,
             {
-                "token": token,
+                "token": token_hash(token),
                 "data": json.dumps(data, default=str),
                 "expires_at": expires_at,
             },
@@ -320,7 +327,7 @@ def upsert_refresh_token(token: str, data: dict[str, Any], expires_at: datetime)
 
 
 def get_refresh_token(token: str) -> dict[str, Any] | None:
-    """Return the refresh token data dict, or None if not found or expired."""
+    """Return the refresh token data dict (matched by SHA-256 hash), or None."""
     sql = text(
         """
         SELECT data FROM lachesis_refresh_tokens
@@ -328,18 +335,62 @@ def get_refresh_token(token: str) -> dict[str, Any] | None:
         """
     )
     with _engine().connect() as conn:
-        result = conn.execute(sql, {"token": token})
+        result = conn.execute(sql, {"token": token_hash(token)})
         row = result.mappings().first()
     if row is None:
         return None
     return dict(row["data"])
 
 
-def delete_refresh_token(token: str) -> None:
-    """Delete a refresh token. No-op if not found."""
-    sql = text("DELETE FROM lachesis_refresh_tokens WHERE token = :token")
+def rotate_refresh_token(old: str, new: str, data: dict[str, Any], expires_at: datetime) -> bool:
+    """Atomically replace *old* (if live) with *new*, storing only SHA-256 hashes."""
+    sql = text(
+        """
+        UPDATE lachesis_refresh_tokens
+        SET token = :token,
+            data = CAST(:data AS jsonb),
+            expires_at = :expires_at,
+            created_at = now()
+        WHERE token = :old AND expires_at > now()
+        """
+    )
     with _engine().begin() as conn:
-        conn.execute(sql, {"token": token})
+        result = conn.execute(
+            sql,
+            {
+                "old": token_hash(old),
+                "token": token_hash(new),
+                "data": json.dumps(data, default=str),
+                "expires_at": expires_at,
+            },
+        )
+    return result.rowcount > 0
+
+
+def revoke_refresh_grant(user_id: str, grant: str, presented_sid: str, grace_seconds: int) -> bool:
+    """Delete *user_id*'s active token for *grant* unless *presented_sid* is in grace."""
+    sql = text(
+        """
+        DELETE FROM lachesis_refresh_tokens
+        WHERE data->>'grant' = :grant
+          AND data->>'user_id' = :user_id
+          AND (
+              data->>'prev_sid' IS DISTINCT FROM :presented_sid
+              OR created_at <= now() - make_interval(secs => :grace_seconds)
+          )
+        """
+    )
+    with _engine().begin() as conn:
+        result = conn.execute(
+            sql,
+            {
+                "grant": grant,
+                "user_id": user_id,
+                "presented_sid": presented_sid,
+                "grace_seconds": grace_seconds,
+            },
+        )
+    return result.rowcount > 0
 
 
 def get_refresh_token_by_sid(user_id: str, sid: str) -> dict[str, Any] | None:

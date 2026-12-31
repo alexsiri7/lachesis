@@ -57,6 +57,8 @@ AUTH_CODE_TTL_SECONDS = 60 * 10  # 10 minutes
 SESSION_TTL_SECONDS = 60 * 10  # 10 minutes
 JWT_EXPIRY_SECONDS = 60 * 60 * 24 * 7  # 7 days
 REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
+REFRESH_REUSE_GRACE_SECONDS = 60
+REFRESH_AUDIENCE = "lachesis-refresh"
 
 MAX_REDIRECT_URIS = 5
 MAX_REDIRECT_URI_CHARS = 2000
@@ -237,31 +239,57 @@ def _pkce_s256(verifier: str) -> str:
 
 
 def _issue_token_response(
-    user_id: str, email: str | None, client_id: str, scope: str, lachesis_uid: str | None = None
+    user_id: str,
+    email: str | None,
+    client_id: str,
+    scope: str,
+    lachesis_uid: str | None = None,
+    *,
+    grant: str | None = None,
+    prev_sid: str | None = None,
+    replaces: str | None = None,
 ) -> JSONResponse:
     """RFC 6749 token response with a fresh access_token + rotated refresh_token.
 
-    *lachesis_uid* is forwarded into the JWT if present.
+    *lachesis_uid* is forwarded into the JWT if present. When *replaces* is given,
+    that refresh token is rotated atomically instead of inserting a standalone row.
     """
     if not settings.secret_key:
         raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
 
-    sid = secrets.token_urlsafe(16)
-    access_token = create_jwt(user_id, email, lachesis_uid, sid=sid)
-    refresh_token = secrets.token_urlsafe(32)
+    grant = grant or secrets.token_urlsafe(16)
+    new_sid = secrets.token_urlsafe(16)
+    access_token = create_jwt(user_id, email, lachesis_uid, sid=new_sid)
     expires_at = datetime.now(UTC) + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS)
-    _db.upsert_refresh_token(
-        refresh_token,
-        {
-            "user_id": user_id,
-            "email": email,
-            "lachesis_uid": lachesis_uid,
-            "client_id": client_id,
-            "scope": scope,
-            "sid": sid,
-        },
-        expires_at,
+    refresh_token = str(
+        jwt.encode(
+            {
+                "sub": user_id,
+                "grant": grant,
+                "sid": new_sid,
+                "jti": secrets.token_urlsafe(32),
+                "aud": REFRESH_AUDIENCE,
+                "exp": int(expires_at.timestamp()),
+            },
+            settings.secret_key,
+            algorithm="HS256",
+        )
     )
+    data: dict[str, Any] = {
+        "user_id": user_id,
+        "email": email,
+        "lachesis_uid": lachesis_uid,
+        "client_id": client_id,
+        "scope": scope,
+        "grant": grant,
+        "sid": new_sid,
+    }
+    if prev_sid:
+        data["prev_sid"] = prev_sid
+    if replaces is None:
+        _db.upsert_refresh_token(refresh_token, data, expires_at)
+    elif not _db.rotate_refresh_token(replaces, refresh_token, data, expires_at):
+        raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
     return JSONResponse(
         {
             "access_token": access_token,
@@ -271,6 +299,29 @@ def _issue_token_response(
             "scope": scope,
         }
     )
+
+
+def _revoke_if_reused(refresh_token: str) -> None:
+    """Revoke the active grant if *refresh_token* is a valid signed spent token.
+
+    An immediate predecessor presented within ``REFRESH_REUSE_GRACE_SECONDS`` of
+    the latest rotation is tolerated so ordinary client retries do not revoke
+    the session.
+    """
+    try:
+        claims = jwt.decode(
+            refresh_token,
+            settings.secret_key,
+            algorithms=["HS256"],
+            audience=REFRESH_AUDIENCE,
+            options={"require": ["exp", "sub", "grant", "sid"]},
+        )
+    except jwt.PyJWTError:
+        return
+    if _db.revoke_refresh_grant(
+        claims["sub"], claims["grant"], claims["sid"], REFRESH_REUSE_GRACE_SECONDS
+    ):
+        logger.warning("MCP OAuth: spent refresh token presented; session revoked")
 
 
 async def exchange_google_code(code: str, redirect_uri: str) -> dict[str, Any] | None:
@@ -629,16 +680,22 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 raise HTTPException(status_code=400, detail="refresh_token is required")
             session = _db.get_refresh_token(refresh_token)
             if not session:
+                _revoke_if_reused(refresh_token)
                 raise HTTPException(status_code=400, detail="Invalid or expired refresh_token")
             if not email_allowed(session.get("email")):
                 raise HTTPException(status_code=400, detail="Email is not in allowlist")
-            _db.delete_refresh_token(refresh_token)
+            client_id = str(form.get("client_id", ""))
+            if client_id and client_id != session["client_id"]:
+                raise HTTPException(status_code=400, detail="client_id mismatch")
             return _issue_token_response(
                 session["user_id"],
                 session.get("email"),
                 session["client_id"],
                 session.get("scope", "mcp"),
                 lachesis_uid=session.get("lachesis_uid"),
+                grant=session.get("grant"),
+                prev_sid=session.get("sid"),
+                replaces=refresh_token,
             )
 
         if grant_type != "authorization_code":
