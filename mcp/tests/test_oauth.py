@@ -190,14 +190,12 @@ _COOKIES = {"lachesis_oauth_flow": _BROWSER}
 
 
 @pytest.fixture()
-def seeded_session() -> str:
-    """Pre-seed a valid OAuth session and return the flow_key."""
-    from oauth_state import cleanup_and_store, oauth_sessions
+def seeded_session(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Return a signed OAuth flow state approved by ``_BROWSER``."""
+    monkeypatch.setattr("oauth.settings.secret_key", "s3cr3t")
+    from oauth import _browser_hash, _sign_flow
 
-    flow_key = "testflowkey1234567890abcdefghij"
-    cleanup_and_store(
-        oauth_sessions,
-        flow_key,
+    return _sign_flow(
         {
             "client_id": "test-client",
             "redirect_uri": "https://claude.ai/callback",
@@ -205,10 +203,9 @@ def seeded_session() -> str:
             "code_challenge": "challenge",
             "code_challenge_method": "S256",
             "scope": "mcp",
-            "approved_by": _BROWSER,
-        },
+            "approved_by": _browser_hash(_BROWSER),
+        }
     )
-    return flow_key
 
 
 @pytest.mark.asyncio
@@ -232,7 +229,10 @@ async def test_callback_google_error_returns_400(app: object) -> None:
 
 
 @pytest.mark.asyncio
-async def test_callback_invalid_state_returns_400(app: object) -> None:
+async def test_callback_invalid_state_returns_400(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
     async with httpx.AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",  # type: ignore[arg-type]
@@ -698,6 +698,10 @@ def _browser(app: object) -> httpx.AsyncClient:
     )
 
 
+def _google_state(approved: httpx.Response) -> str:
+    return httpx.URL(approved.headers["location"]).params["state"]
+
+
 async def _consent_form(browser: httpx.AsyncClient) -> tuple[httpx.Response, dict[str, str]]:
     """Start a flow and open its consent page, returning the page and its form fields."""
     started = await browser.get(
@@ -733,7 +737,7 @@ async def test_approval_goes_to_google_and_returns_a_code(app: object, configure
             patch("oauth.exchange_google_code", new=AsyncMock(return_value=user)),
             patch("oauth._db.upsert_user", return_value={"id": "db-uuid"}),
         ):
-            returned = await browser.get(f"/oauth/callback?code=gc&state={form['flow_key']}")
+            returned = await browser.get(f"/oauth/callback?code=gc&state={_google_state(approved)}")
     assert approved.headers["location"].startswith("https://accounts.google.com/")
     assert returned.headers["location"].startswith("https://client.example/cb?x=1&code=")
     assert returned.headers["location"].endswith("&state=st")
@@ -765,11 +769,12 @@ async def test_another_browser_cannot_finish_the_flow_at_google(
     """Whoever starts a flow can send its Google URL to the author, skipping consent."""
     async with _browser(app) as attacker:
         _, form = await _consent_form(attacker)
+        state = form["flow_key"]
         if approved:
-            await attacker.post("/oauth/authorize/approve", data=form)
+            state = _google_state(await attacker.post("/oauth/authorize/approve", data=form))
     with patch("oauth.exchange_google_code", new=AsyncMock()) as exchange:
         async with _browser(app) as victim:
-            resp = await victim.get(f"/oauth/callback?code=gc&state={form['flow_key']}")
+            resp = await victim.get(f"/oauth/callback?code=gc&state={state}")
     assert resp.status_code == 400
     exchange.assert_not_called()
 
@@ -790,3 +795,80 @@ async def test_token_endpoint_requires_client_id(
             },
         )
     assert resp.status_code == 400
+
+
+async def test_other_peoples_flows_do_not_stop_a_sign_in(
+    app: object, configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oauth_state.MAX_ENTRIES_PER_DICT", 1)
+    from oauth_state import auth_codes
+
+    auth_codes.clear()
+    user = {"id": "uid123", "email": "allowed@example.com"}
+    async with _browser(app) as author, _browser(app) as stranger:
+        _, form = await _consent_form(author)
+        for _ in range(3):
+            _, other = await _consent_form(stranger)
+            await stranger.post("/oauth/authorize/approve", data=other)
+        approved = await author.post("/oauth/authorize/approve", data=form)
+        with (
+            patch("oauth.exchange_google_code", new=AsyncMock(return_value=user)),
+            patch("oauth._db.upsert_user", return_value={"id": "db-uuid"}),
+        ):
+            returned = await author.get(f"/oauth/callback?code=gc&state={_google_state(approved)}")
+    assert returned.headers["location"].startswith("https://client.example/cb?x=1&code=")
+
+
+async def test_authorize_refuses_an_oversized_request(app: object, configured) -> None:
+    async with _browser(app) as client:
+        resp = await client.get(
+            "/oauth/authorize",
+            params={
+                **_AUTHORIZE_PARAMS,
+                "redirect_uri": "https://client.example/cb?x=1",
+                "state": "s" * 8000,
+            },
+        )
+    assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("path", ["/oauth/register", "/oauth/authorize/approve", "/oauth/token"])
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_oversized_bodies_are_refused(
+    app: object, configured, path: str, chunked: bool
+) -> None:
+    data = b"a=" + b"x" * (16 * 1024)
+
+    async def parts():
+        yield data[:9000]
+        yield data[9000:]
+
+    async with _browser(app) as client:
+        resp = await client.post(
+            path,
+            content=parts() if chunked else data,
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+    assert resp.status_code == 413
+
+
+async def test_deep_json_returns_400(app: object, configured) -> None:
+    async with _browser(app) as client:
+        resp = await client.post("/oauth/register", content=b"[" * 16000)
+    assert resp.status_code == 400
+
+
+def test_flow_token_and_access_token_are_not_interchangeable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("oauth.settings.secret_key", "s3cr3t")
+    monkeypatch.setattr("oauth.settings.allowed_email", "a@b.c")
+    from starlette.exceptions import HTTPException
+
+    from auth import resolve_user_id_from_jwt
+    from oauth import _pending_flow, _sign_flow, create_jwt
+
+    flow_token = _sign_flow({"sub": "x", "email": "a@b.c", "redirect_uri": "https://h/cb"})
+    assert resolve_user_id_from_jwt(flow_token) is None
+    with pytest.raises(HTTPException):
+        _pending_flow(create_jwt("x", "a@b.c"))

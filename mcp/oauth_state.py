@@ -1,8 +1,10 @@
 """Shared in-memory state for the MCP OAuth 2.1 flow.
 
-Two bounded dicts back the short-lived endpoints in ``oauth.py``. Expired
-entries are lazily purged on every store/retrieve, and each dict is hard-capped
-at ``MAX_ENTRIES_PER_DICT`` to avoid unbounded growth.
+One bounded dict (``auth_codes``) backs authorization codes in ``oauth.py``,
+written only after the allowlisted Google account signs in. Pending flows
+travel signed in the ``flow_key`` and ``state`` parameters. Expired entries
+are lazily purged on every store/pop, and the dict is hard-capped at
+``MAX_ENTRIES_PER_DICT`` to avoid unbounded growth.
 
 ``registered_clients`` and ``refresh_tokens`` are persisted to Postgres (see
 ``db.py``) so they survive Railway redeploys.
@@ -25,12 +27,6 @@ MAX_ENTRIES_PER_DICT = 10_000
 _state_lock = threading.Lock()
 
 Entry = dict[str, Any]
-
-# server_state -> {
-#   client_state, redirect_uri, code_challenge, code_challenge_method,
-#   client_id, scope, expires_at
-# }
-oauth_sessions: dict[str, Entry] = {}
 
 # auth_code -> {
 #   user_id, email, code_challenge, code_challenge_method, redirect_uri, expires_at
@@ -75,13 +71,6 @@ def cleanup_and_store(store: dict[str, Entry], key: str, value: Entry) -> None:
         if len(store) >= MAX_ENTRIES_PER_DICT:
             raise StoreFullError(f"OAuth state store is full ({MAX_ENTRIES_PER_DICT} entries)")
         store[key] = value
-
-
-def cleanup_and_get(store: dict[str, Entry], key: str) -> Entry | None:
-    """Purge expired entries, then return the entry for *key* (or ``None``)."""
-    with _state_lock:
-        _cleanup_expired(store)
-        return store.get(key)
 
 
 def cleanup_and_pop(store: dict[str, Entry], key: str) -> Entry | None:

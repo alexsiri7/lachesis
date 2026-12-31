@@ -29,7 +29,7 @@ mcp/               FastMCP app (mirrors kindred/mcp/)
   main.py          FastMCP instance, tool registration, OAuth routes
   auth.py          Bearer token middleware, user resolution
   oauth.py         OAuth 2.1 endpoints (Google variant)
-  oauth_state.py   In-memory state stores (auth codes, sessions, refresh tokens)
+  oauth_state.py   In-memory store for authorization codes (pending flows travel signed)
   settings.py      Pydantic-settings config
   github.py        GitHub API client (PAT-authenticated)
   db.py            SQLAlchemy persistence layer (user identity, repo registry)
