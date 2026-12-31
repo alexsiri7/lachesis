@@ -392,7 +392,7 @@ async def web_callback(request: Request) -> Response:
     error = qp.get("error", "")
 
     if error:
-        logger.warning("web_callback: Google returned error=%s", error)
+        logger.warning("web_callback: Google returned error=%r", error[:100])
         return RedirectResponse(url="/web/login", status_code=302)
 
     stored_state = request.cookies.get(_OAUTH_STATE_COOKIE, "")

@@ -270,6 +270,43 @@ async def test_callback_google_error_returns_400(app: object) -> None:
     ) as client:
         resp = await client.get("/oauth/callback?error=access_denied&state=somestate")
     assert resp.status_code == 400
+    assert "access_denied" in resp.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("raw_error", "forbidden"),
+    [
+        ("Sign in at https://evil.example", "evil.example"),
+        ("access_denied\r\nWARNING: forged", "forged"),
+        ("a" * 150, "a" * 65),
+        ("Access_Denied", "Access_Denied"),
+    ],
+    ids=["phishing_text", "crlf_forging", "too_long", "uppercase"],
+)
+async def test_callback_untrusted_google_error_is_not_reflected_or_logged_raw(
+    app: object,
+    caplog: pytest.LogCaptureFixture,
+    raw_error: str,
+    forbidden: str,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="oauth"):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.get(
+                "/oauth/callback", params={"error": raw_error, "state": "somestate"}
+            )
+
+    assert resp.status_code == 400
+    assert forbidden not in resp.text
+    assert caplog.records
+    for record in caplog.records:
+        message = record.getMessage()
+        assert "\n" not in message
+        assert "\r" not in message
+        assert "a" * 101 not in message
 
 
 @pytest.mark.asyncio
