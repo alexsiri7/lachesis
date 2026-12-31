@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -924,37 +924,47 @@ async def test_forged_or_exp_less_flow_token_is_refused(app: object, configured)
 
 
 async def test_expired_flow_is_refused_and_approval_does_not_extend_it(
-    app: object, configured, monkeypatch: pytest.MonkeyPatch
+    app: object, configured
 ) -> None:
-    from oauth import SESSION_TTL_SECONDS
+    from oauth import SESSION_TTL_SECONDS, _browser_hash, _sign_flow
 
-    t0 = datetime(2026, 1, 1, tzinfo=UTC)
-    current = t0
-
-    class _FakeDatetime(datetime):
-        @classmethod
-        def now(cls, tz: object = None) -> datetime:
-            return current
-
-    monkeypatch.setattr("oauth.datetime", _FakeDatetime)
-    monkeypatch.setattr("jwt.api_jwt.datetime", _FakeDatetime)
-
+    now = int(datetime.now(UTC).timestamp())
     with patch("oauth.exchange_google_code", new=AsyncMock()) as exchange:
         async with _browser(app) as browser:
-            _, unapproved = await _consent_form(browser)
-            _, expiring = await _consent_form(browser)
+            _, form = await _consent_form(browser)
+            flow = jwt.decode(form["flow_key"], options={"verify_signature": False})
+            assert now < flow["exp"] <= now + SESSION_TTL_SECONDS + 5
 
-            current = t0 + timedelta(seconds=SESSION_TTL_SECONDS - 10)
-            approved = await browser.post("/oauth/authorize/approve", data=expiring)
+            approved = await browser.post(
+                "/oauth/authorize/approve",
+                data={**form, "flow_key": _sign_flow({**flow, "exp": now + 30})},
+            )
             assert approved.status_code == 302
-            state = _google_state(approved)
+            assert (
+                jwt.decode(_google_state(approved), options={"verify_signature": False})["exp"]
+                == now + 30
+            )
 
-            current = t0 + timedelta(seconds=SESSION_TTL_SECONDS + 1)
+            expired = _sign_flow(
+                {**flow, "exp": now - 1, "approved_by": _browser_hash(form["csrf"])}
+            )
             assert (
-                await browser.get("/oauth/consent", params={"flow_key": unapproved["flow_key"]})
+                await browser.get("/oauth/consent", params={"flow_key": expired})
             ).status_code == 400
             assert (
-                await browser.post("/oauth/authorize/approve", data=unapproved)
+                await browser.post("/oauth/authorize/approve", data={**form, "flow_key": expired})
             ).status_code == 400
-            assert (await browser.get(f"/oauth/callback?code=gc&state={state}")).status_code == 400
+            assert (
+                await browser.get(f"/oauth/callback?code=gc&state={expired}")
+            ).status_code == 400
     exchange.assert_not_called()
+
+
+async def test_pending_flow_refuses_disallowed_redirect_host(
+    app: object, configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _browser(app) as browser:
+        _, form = await _consent_form(browser)
+        monkeypatch.setattr("oauth.settings.oauth_allowed_redirect_hosts", "other.example")
+        resp = await browser.post("/oauth/authorize/approve", data=form)
+    assert resp.status_code == 400
