@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import socket
+import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+import notify
 from auth import current_db_user_id
 from tools.notifications import send_test_notification, set_ntfy_config
 
@@ -210,3 +213,26 @@ async def test_set_ntfy_config_accepts_max_length_valid_topic(set_user_id: str) 
 
     mock.assert_called_once_with("test-uid", "https://ntfy.sh", topic, "")
     assert result["topic"] == topic
+
+
+async def test_set_ntfy_config_bounds_dns_resolution_timeout(
+    set_user_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(notify, "DELIVERY_TIMEOUT", 0.05)
+
+    async def slow_getaddrinfo(host: str, port: int) -> list[tuple[object, ...]]:
+        await asyncio.sleep(1.5)
+        addr = ("93.184.216.34", port)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", addr)]
+
+    started = time.monotonic()
+    with (
+        patch("notify._getaddrinfo", side_effect=slow_getaddrinfo),
+        patch("tools.notifications.db.set_ntfy_config") as mock,
+    ):
+        with pytest.raises(ValueError, match="could not resolve"):
+            await set_ntfy_config("lachesis", server="https://slow.example")
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 1.0
+    mock.assert_not_called()

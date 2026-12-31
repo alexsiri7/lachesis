@@ -289,7 +289,9 @@ async def test_notify_requirement_claims_before_delivering(
         "ntfy.example",
         "https://user:pass@ntfy.example",
         "https://user:s3cret/x@ntfy.example",
+        "https://user:1234567/x@ntfy.example",
         "https://user:s3cret@host:abc",
+        "https://ntfy.example:0",
         "https://ntfy.example@127.0.0.1",
         "https://ntfy.example?q=1",
         "https://ntfy.example#frag",
@@ -339,6 +341,7 @@ async def test_send_refuses_unsafe_stored_server(
     assert "refusing unsafe destination" in caplog.text
     assert "tk_secret" not in caplog.text
     assert "s3cret" not in caplog.text
+    assert "1234567" not in caplog.text
 
 
 @pytest.mark.parametrize(

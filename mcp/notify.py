@@ -93,7 +93,7 @@ def _parse_server_url(server: str) -> tuple[str, str, int]:
     port = parsed.port
     resolved_port = 443 if port is None else port
     if not (1 <= resolved_port <= 65535):
-        raise ValueError(f"notification server port out of range: {resolved_port}")
+        raise ValueError("notification server port out of range")
 
     return cleaned, ascii_host, resolved_port
 
