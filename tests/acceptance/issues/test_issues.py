@@ -364,3 +364,58 @@ async def test_answering(lachesis: Lachesis) -> None:
     assert not answered.is_error, answered.text
     assert _comments_posted(lachesis, 160)[-1] == "Keep it."
     assert lachesis.github.requests_to("DELETE", f"/repos/{REPO}/issues/160/labels/needs-author")
+
+
+@scenario("issues", "Project named")
+async def test_project_named(lachesis: Lachesis) -> None:
+    await _register(lachesis)
+    github = lachesis.github
+    github.on_each("POST", f"/repos/{REPO}/issues", json=[_issue(10), _issue(11)], status=201)
+    github.on("POST", "/graphql", json={"data": {"addProjectV2ItemById": {"item": {"id": "PI_1"}}}})
+
+    result = await lachesis.call_tool(
+        "create_github_issues",
+        {
+            "repo": REPO,
+            "issues": [
+                {"title": "First", "body": "One."},
+                {"title": "Second", "body": "Two."},
+            ],
+            "project_id": "PVT_1",
+        },
+    )
+
+    assert not result.is_error, result.text
+    created = result.json()
+    assert [issue["added_to_project"] for issue in created] == [True, True]
+    mutations = [
+        request.body
+        for request in github.requests_to("POST", "/graphql")
+        if "addProjectV2ItemById" in (request.body or {}).get("query", "")
+    ]
+    assert [mutation["variables"] for mutation in mutations] == [
+        {"projectId": "PVT_1", "contentId": "I_10"},
+        {"projectId": "PVT_1", "contentId": "I_11"},
+    ]
+
+
+@scenario("issues", "Project request fails")
+async def test_project_request_fails(lachesis: Lachesis) -> None:
+    await _register(lachesis)
+    github = lachesis.github
+    github.on("POST", f"/repos/{REPO}/issues", json=_issue(10), status=201)
+    github.on("POST", "/graphql", json={}, status=502)
+
+    result = await lachesis.call_tool(
+        "create_github_issues",
+        {
+            "repo": REPO,
+            "issues": [{"title": "Still created", "body": "Board failed."}],
+            "project_id": "PVT_1",
+        },
+    )
+
+    assert not result.is_error, result.text
+    [created] = result.json()
+    assert created["number"] == 10
+    assert created["added_to_project"] is False

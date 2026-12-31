@@ -438,3 +438,26 @@ async def test_invalid_capability(lachesis: Lachesis) -> None:
     assert "missing a '## Purpose' section" in refused.text
     assert "missing a '## Requirements' section" in refused.text
     assert not lachesis.github.requests_to("POST", "/user/repos")
+
+
+@scenario("repositories", "Three names for one repository")
+async def test_three_names_for_one_repository(lachesis: Lachesis) -> None:
+    await _ok(lachesis, "register_repo", {"repo": REPO})
+
+    for name in (f"https://github.com/{REPO}", REPO, "widgets"):
+        added = await _ok(
+            lachesis,
+            "add_note",
+            {
+                "repo": name,
+                "role": "implementer",
+                "type": "progress",
+                "text": f"via {name}",
+                "issue": 7,
+            },
+        )
+        assert added["repo_name"] == REPO
+
+    listed = await _ok(lachesis, "list_notes", {"repo": REPO, "issue": 7})
+    assert len(listed) == 3
+    assert {note["repo_name"] for note in listed} == {REPO}
