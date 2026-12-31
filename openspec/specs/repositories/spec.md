@@ -97,3 +97,12 @@ If a project cannot be created, the system SHALL refuse with the reason and SHAL
 - WHEN the author creates a project with it
 - THEN the request is refused listing the format problems
 - AND no repository is created
+
+### Requirement: Repositories are named by URL, full name or short name
+
+When a caller names the registered repository a tool works in, the system SHALL accept its GitHub URL, its full name (owner/name) or its short name (name alone), and SHALL resolve each to that repository. Registering, unregistering and filtering events take the URL or full name only.
+
+#### Scenario: Three names for one repository
+- GIVEN the registered repository owner/widgets
+- WHEN notes are added naming it by its GitHub URL, as owner/widgets and as widgets
+- THEN all three notes are recorded against owner/widgets

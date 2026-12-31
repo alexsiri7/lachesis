@@ -114,3 +114,17 @@ Anyone working an issue SHALL be able to mark it as waiting on the author by ask
 - GIVEN issue 160 is waiting on one open question
 - WHEN the answer is posted through the system
 - THEN the answer is the latest comment and the needs-author label is gone
+
+### Requirement: New issues can go on a project board
+
+When issues are created with a GitHub project named, the system SHALL ask GitHub to add each issue to that project, and SHALL report for each whether GitHub accepted the request. An issue whose request fails SHALL still be created.
+
+#### Scenario: Project named
+- GIVEN a GitHub project
+- WHEN two issues are created naming it
+- THEN each is added to the project and reported as added
+
+#### Scenario: Project request fails
+- GIVEN GitHub answers requests to add to a project with a server error
+- WHEN an issue is created naming that project
+- THEN the issue is created and reported as not added
