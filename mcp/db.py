@@ -48,6 +48,7 @@ callers always get the current row back.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import datetime, timedelta
@@ -297,8 +298,12 @@ def get_oauth_client(client_id: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def upsert_refresh_token(token: str, data: dict[str, Any], expires_at: datetime) -> None:
-    """Persist a refresh token with its expiry. Idempotent."""
+    """Persist the SHA-256 hash of a refresh token with its expiry. Idempotent."""
     sql = text(
         """
         INSERT INTO lachesis_refresh_tokens (token, data, expires_at)
@@ -312,7 +317,7 @@ def upsert_refresh_token(token: str, data: dict[str, Any], expires_at: datetime)
         conn.execute(
             sql,
             {
-                "token": token,
+                "token": _token_hash(token),
                 "data": json.dumps(data, default=str),
                 "expires_at": expires_at,
             },
@@ -320,7 +325,7 @@ def upsert_refresh_token(token: str, data: dict[str, Any], expires_at: datetime)
 
 
 def get_refresh_token(token: str) -> dict[str, Any] | None:
-    """Return the refresh token data dict, or None if not found or expired."""
+    """Return the refresh token data dict (matched by SHA-256 hash), or None."""
     sql = text(
         """
         SELECT data FROM lachesis_refresh_tokens
@@ -328,18 +333,56 @@ def get_refresh_token(token: str) -> dict[str, Any] | None:
         """
     )
     with _engine().connect() as conn:
-        result = conn.execute(sql, {"token": token})
+        result = conn.execute(sql, {"token": _token_hash(token)})
         row = result.mappings().first()
     if row is None:
         return None
     return dict(row["data"])
 
 
-def delete_refresh_token(token: str) -> None:
-    """Delete a refresh token. No-op if not found."""
-    sql = text("DELETE FROM lachesis_refresh_tokens WHERE token = :token")
+def rotate_refresh_token(old: str, new: str, data: dict[str, Any], expires_at: datetime) -> bool:
+    """Atomically replace *old* (if live) with *new*, storing only SHA-256 hashes."""
+    sql = text(
+        """
+        WITH spent AS (
+            DELETE FROM lachesis_refresh_tokens
+            WHERE token = :old AND expires_at > now()
+            RETURNING token
+        )
+        INSERT INTO lachesis_refresh_tokens (token, data, expires_at)
+        SELECT :token, CAST(:data AS jsonb), CAST(:expires_at AS timestamptz) FROM spent
+        RETURNING token
+        """
+    )
     with _engine().begin() as conn:
-        conn.execute(sql, {"token": token})
+        row = conn.execute(
+            sql,
+            {
+                "old": _token_hash(old),
+                "token": _token_hash(new),
+                "data": json.dumps(data, default=str),
+                "expires_at": expires_at,
+            },
+        ).first()
+    return row is not None
+
+
+def revoke_refresh_grant(user_id: str, grant: str, expires_by: datetime) -> bool:
+    """Delete *user_id*'s active token for *grant* when issued before the grace window."""
+    sql = text(
+        """
+        DELETE FROM lachesis_refresh_tokens
+        WHERE split_part(data->>'sid', '.', 1) = :grant
+          AND data->>'user_id' = :user_id
+          AND expires_at <= :expires_by
+        """
+    )
+    with _engine().begin() as conn:
+        result = conn.execute(
+            sql,
+            {"grant": grant, "user_id": user_id, "expires_by": expires_by},
+        )
+    return result.rowcount > 0
 
 
 def get_refresh_token_by_sid(user_id: str, sid: str) -> dict[str, Any] | None:

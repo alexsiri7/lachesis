@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -467,11 +468,17 @@ async def test_token_endpoint_authorization_code_calls_upsert_refresh_token(
             )
     assert resp.status_code == 200
     mock_upsert.assert_called_once()
-    _rt, rt_data, _expires = mock_upsert.call_args[0]
+    rt, rt_data, _expires = mock_upsert.call_args[0]
     assert rt_data["user_id"] == "uid123"
     assert rt_data["email"] == "allowed@example.com"
+    assert "." in rt_data["sid"]
     claims = jwt.decode(resp.json()["access_token"], options={"verify_signature": False})
     assert rt_data["sid"] == claims["sid"]
+    assert rt == resp.json()["refresh_token"]
+    rt_claims = jwt.decode(rt, "test-secret", algorithms=["HS256"], audience="lachesis-refresh")
+    assert rt_claims["sub"] == "uid123"
+    assert rt_claims["sid"] == rt_data["sid"]
+    assert "jti" in rt_claims
 
 
 @pytest.mark.asyncio
@@ -514,6 +521,7 @@ _STORED_REFRESH_DATA = {
     "lachesis_uid": "db-uuid-456",
     "client_id": "test-client",
     "scope": "mcp",
+    "sid": "grant-1.rand-1",
 }
 
 
@@ -526,8 +534,7 @@ async def test_token_endpoint_refresh_token_grant_returns_new_tokens(
     monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
     with (
         patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
-        patch("oauth._db.delete_refresh_token"),
-        patch("oauth._db.upsert_refresh_token"),
+        patch("oauth._db.rotate_refresh_token", return_value=True),
     ):
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
@@ -548,23 +555,31 @@ async def test_token_endpoint_refresh_token_grant_returns_new_tokens(
 async def test_token_endpoint_refresh_token_grant_rotates_old_token(
     app: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Old refresh token is deleted (rotated out) when a new one is issued."""
+    """Old refresh token is rotated atomically, preserving grant prefix and changing suffix."""
     monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
     monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
     with (
         patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
-        patch("oauth._db.delete_refresh_token") as mock_delete,
-        patch("oauth._db.upsert_refresh_token"),
+        patch("oauth._db.rotate_refresh_token", return_value=True) as mock_rotate,
     ):
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",
         ) as client:
-            await client.post(
+            resp = await client.post(
                 "/oauth/token",
                 data={"grant_type": "refresh_token", "refresh_token": "old-rt-abc"},
             )
-    mock_delete.assert_called_once_with("old-rt-abc")
+    assert resp.status_code == 200
+    mock_rotate.assert_called_once()
+    old_rt, new_rt, rt_data, _expires = mock_rotate.call_args[0]
+    assert old_rt == "old-rt-abc"
+    assert new_rt == resp.json()["refresh_token"]
+    assert new_rt != "old-rt-abc"
+    assert rt_data["sid"].startswith("grant-1.")
+    assert rt_data["sid"] != "grant-1.rand-1"
+    access_claims = jwt.decode(resp.json()["access_token"], options={"verify_signature": False})
+    assert access_claims["sid"] == rt_data["sid"]
 
 
 @pytest.mark.asyncio
@@ -572,13 +587,12 @@ async def test_token_endpoint_refresh_token_grant_rotates_old_token(
 async def test_token_endpoint_refresh_token_grant_rejects_disallowed_email(
     app: object, monkeypatch: pytest.MonkeyPatch, allowed: str
 ) -> None:
-    """Refresh grant fails with 400 and preserves the stored token when email is not allowed."""
+    """Refresh grant fails with 400 and does not rotate when email is not allowed."""
     monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
     monkeypatch.setattr("oauth.settings.allowed_email", allowed)
     with (
         patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
-        patch("oauth._db.delete_refresh_token") as mock_delete,
-        patch("oauth._db.upsert_refresh_token") as mock_upsert,
+        patch("oauth._db.rotate_refresh_token") as mock_rotate,
     ):
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
@@ -589,17 +603,99 @@ async def test_token_endpoint_refresh_token_grant_rejects_disallowed_email(
                 data={"grant_type": "refresh_token", "refresh_token": "old-rt-abc"},
             )
     assert resp.status_code == 400
-    mock_delete.assert_not_called()
-    mock_upsert.assert_not_called()
+    mock_rotate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_token_endpoint_refresh_token_grant_rejects_mismatched_client_id(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mismatched client_id returns 400 and leaves the stored refresh token untouched."""
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
+    with (
+        patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
+        patch("oauth._db.rotate_refresh_token") as mock_rotate,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": "old-rt-abc",
+                    "client_id": "other-client",
+                },
+            )
+    assert resp.status_code == 400
+    assert resp.text == "client_id mismatch"
+    mock_rotate.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_token_endpoint_refresh_token_grant_accepts_matching_client_id(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Matching client_id succeeds and rotates the refresh token."""
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
+    with (
+        patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
+        patch("oauth._db.rotate_refresh_token", return_value=True) as mock_rotate,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                "/oauth/token",
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": "old-rt-abc",
+                    "client_id": "test-client",
+                },
+            )
+    assert resp.status_code == 200
+    mock_rotate.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_token_endpoint_refresh_token_grant_lost_race_returns_400_without_tokens(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When rotate_refresh_token returns False, return 400 with no tokens and do not revoke."""
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
+    with (
+        patch("oauth._db.get_refresh_token", return_value=_STORED_REFRESH_DATA),
+        patch("oauth._db.rotate_refresh_token", return_value=False),
+        patch("oauth._db.revoke_refresh_grant") as mock_revoke,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": "old-rt-abc"},
+            )
+    assert resp.status_code == 400
+    assert resp.text == "Invalid or expired refresh_token"
+    mock_revoke.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_token_endpoint_refresh_token_grant_invalid_token_returns_400(
     app: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Invalid or expired refresh_token returns 400."""
+    """Invalid or expired unsigned refresh_token returns 400 without revoking any grant."""
     monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
-    with patch("oauth._db.get_refresh_token", return_value=None):
+    with (
+        patch("oauth._db.get_refresh_token", return_value=None),
+        patch("oauth._db.revoke_refresh_grant") as mock_revoke,
+    ):
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",
@@ -609,6 +705,100 @@ async def test_token_endpoint_refresh_token_grant_invalid_token_returns_400(
                 data={"grant_type": "refresh_token", "refresh_token": "bad-token"},
             )
     assert resp.status_code == 400
+    mock_revoke.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_token_endpoint_refresh_token_grant_reused_signed_token_revokes_grant(
+    app: object, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A spent signed refresh token revokes its grant with the grace-window cutoff."""
+    from oauth import REFRESH_AUDIENCE, REFRESH_REUSE_GRACE_SECONDS, REFRESH_TOKEN_TTL_SECONDS
+
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    reused = jwt.encode(
+        {
+            "sub": "uid123",
+            "sid": "grant-9.spent",
+            "jti": "jti-1",
+            "aud": REFRESH_AUDIENCE,
+            "exp": int((datetime.now(UTC) + timedelta(days=1)).timestamp()),
+        },
+        "test-secret",
+        algorithm="HS256",
+    )
+    before = datetime.now(UTC)
+    with (
+        patch("oauth._db.get_refresh_token", return_value=None),
+        patch("oauth._db.revoke_refresh_grant", return_value=True) as mock_revoke,
+        caplog.at_level(logging.WARNING),
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": reused},
+            )
+    after = datetime.now(UTC)
+    assert resp.status_code == 400
+    mock_revoke.assert_called_once()
+    user_id, grant, cutoff = mock_revoke.call_args[0]
+    assert user_id == "uid123"
+    assert grant == "grant-9"
+    offset = timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS - REFRESH_REUSE_GRACE_SECONDS)
+    assert before + offset <= cutoff <= after + offset
+    assert "session revoked" in caplog.text
+    assert reused not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_token_endpoint_refresh_token_grant_ignores_access_token_on_miss(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An access token (lacking refresh audience) does not trigger grant revocation."""
+    from oauth import create_jwt
+
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    access = create_jwt("uid123", "allowed@example.com", sid="grant-9.live")
+    with (
+        patch("oauth._db.get_refresh_token", return_value=None),
+        patch("oauth._db.revoke_refresh_grant") as mock_revoke,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": access},
+            )
+    assert resp.status_code == 400
+    mock_revoke.assert_not_called()
+
+
+def test_refresh_token_is_rejected_as_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signed refresh token cannot be used to authenticate API requests."""
+    from auth import decode_jwt_ignoring_expiry, resolve_user_id_from_jwt
+    from oauth import REFRESH_AUDIENCE
+
+    monkeypatch.setattr("auth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("auth.settings.allowed_email", "allowed@example.com")
+    refresh_jwt = jwt.encode(
+        {
+            "sub": "uid123",
+            "email": "allowed@example.com",
+            "sid": "grant-1.rand-1",
+            "jti": "j1",
+            "aud": REFRESH_AUDIENCE,
+            "exp": int((datetime.now(UTC) + timedelta(days=1)).timestamp()),
+        },
+        "test-secret",
+        algorithm="HS256",
+    )
+    assert resolve_user_id_from_jwt(refresh_jwt) is None
+    assert decode_jwt_ignoring_expiry(refresh_jwt) is None
 
 
 @pytest.mark.asyncio
