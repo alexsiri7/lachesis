@@ -80,6 +80,8 @@ def _engine() -> Engine:
         pool_pre_ping=True,
         pool_size=POOL_SIZE,
         max_overflow=MAX_OVERFLOW,
+        # Statement errors quote their parameters, which include refresh tokens and emails.
+        hide_parameters=True,
     )
 
 
@@ -102,7 +104,7 @@ def _returning_one(conn: Connection, sql: Any, params: dict[str, Any], what: str
     """
     row = conn.execute(sql, params).mappings().first()
     if row is None:
-        raise RuntimeError(f"{what} returned no row for {params!r}")
+        raise RuntimeError(f"{what} returned no row")
     return dict(row)
 
 

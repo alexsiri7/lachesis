@@ -65,8 +65,9 @@ def test_upsert_user_returns_row(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_upsert_user_raises_on_empty_response(monkeypatch: pytest.MonkeyPatch) -> None:
     mock = _mock_engine([])
     with patch("db._engine", return_value=mock):
-        with pytest.raises(RuntimeError, match="upsert_user returned no row"):
+        with pytest.raises(RuntimeError, match="upsert_user returned no row") as raised:
             db.upsert_user("gid", "a@b.com")
+    assert "a@b.com" not in str(raised.value)
 
 
 def test_register_repo_returns_row() -> None:
