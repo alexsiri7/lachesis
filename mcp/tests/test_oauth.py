@@ -620,9 +620,7 @@ async def test_an_authorization_code_expires(
     from oauth_state import auth_codes
 
     monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
-    auth_codes[seeded_auth_code]["expires_at"] = datetime.now(UTC) + timedelta(
-        seconds=seconds_left
-    )
+    auth_codes[seeded_auth_code]["expires_at"] = datetime.now(UTC) + timedelta(seconds=seconds_left)
 
     with patch("oauth._db.upsert_refresh_token") as mock_upsert:
         async with _browser(app) as client:
