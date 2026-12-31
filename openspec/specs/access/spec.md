@@ -87,7 +87,7 @@ When an MCP client asks for authorization, the system SHALL show a page giving t
 
 ### Requirement: Access is sent only to registered addresses
 
-A client SHALL register one to five redirect addresses. The system SHALL refuse to authorize a client for an address it did not register, or for one that is neither https nor on the local machine; where allowed redirect hosts are configured, an https address SHALL be on one of them. Registration, approval and token requests with a body over 16 KB SHALL be refused.
+A client SHALL register one to five redirect addresses. The system SHALL refuse to authorize a client for an address it did not register, or for one that is neither https nor on the local machine; where allowed redirect hosts are configured, an https address on another machine SHALL be on one of them. Registration, approval and token requests with a body over 16 KB SHALL be refused.
 
 #### Scenario: Unregistered redirect address
 - GIVEN a registered client

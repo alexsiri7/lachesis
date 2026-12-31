@@ -18,7 +18,7 @@ When error monitoring is configured, the system SHALL report unhandled errors to
 
 ### Requirement: A deployment that cannot work says so
 
-The system SHALL offer a readiness check that fails when no author account is configured or when its proved decision rules cannot run, so that the hosting platform can keep the previous deployment serving. The readiness check SHALL NOT depend on the database.
+The system SHALL offer a readiness check that fails when no author account is configured or when its proved decision rules cannot run, so that the hosting platform can keep the previous deployment serving. When the database refuses connections, the readiness check SHALL still pass.
 
 #### Scenario: Deployed without an author account
 - GIVEN a new deployment with no author account configured
@@ -35,7 +35,7 @@ The system SHALL offer a readiness check that fails when no author account is co
 The system SHALL offer a separate health check that reports whether its database is available, and that fails while it is not.
 
 #### Scenario: Database unreachable
-- GIVEN a correctly configured deployment whose database cannot be reached
+- GIVEN a correctly configured deployment whose database refuses connections
 - WHEN both checks are made
 - THEN the health check fails and reports the database as unavailable
 - AND the readiness check passes

@@ -82,4 +82,4 @@ When notifications are first configured, the system SHALL announce only units of
 - GIVEN a unit of work that landed before notifications were ever configured
 - WHEN notifications are configured and that work is read again
 - THEN no notification is sent for it
-- AND a unit of work that lands afterwards is announced
+- AND a unit of work that lands afterwards is announced, even if the notification settings are changed before it is read

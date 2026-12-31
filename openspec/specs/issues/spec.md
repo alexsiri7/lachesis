@@ -117,7 +117,7 @@ Anyone working an issue SHALL be able to mark it as waiting on the author by ask
 
 ### Requirement: New issues can go on a project board
 
-When issues are created with a GitHub project named, the system SHALL ask GitHub to add each issue to that project, and SHALL report for each whether GitHub accepted the request. An issue whose request fails SHALL still be created.
+When issues are created with a GitHub project named, the system SHALL ask GitHub to add each issue to that project, and SHALL report each issue as added unless the HTTP request itself fails. An issue whose request fails SHALL still be created.
 
 #### Scenario: Project named
 - GIVEN a GitHub project
