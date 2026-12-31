@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import time
+import threading
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -602,10 +602,23 @@ async def test_read_sprint_names_every_repo_when_the_audits_cannot_be_read(
 
 
 async def test_read_sprint_reads_the_repos_at_once(set_user_id: str) -> None:
-    # One after another, the listings of both repos alone outlast the deadline.
+    now = datetime.now(UTC)
+    listing = {"owner/a": asyncio.Event(), "owner/b": asyncio.Event()}
+    other = {"owner/a": "owner/b", "owner/b": "owner/a"}
+    open_issues = {
+        "owner/a": [_open_issue(1, now - timedelta(hours=2))],
+        "owner/b": [_open_issue(2, now - timedelta(hours=1))],
+    }
+
+    async def list_open_issues(repo: str) -> list[dict[str, Any]]:
+        # One after another, the first listing would wait for a second that never starts.
+        listing[repo].set()
+        await asyncio.wait_for(listing[other[repo]].wait(), 5)
+        return open_issues[repo]
+
     with (
-        _two_repos(delays={"owner/a": 0.2, "owner/b": 0.2}),
-        patch("tools.sprints._SPRINT_SECONDS", 0.35),
+        _two_repos(),
+        patch("github.list_open_issues", AsyncMock(side_effect=list_open_issues)),
     ):
         result = await read_sprint()
 
@@ -614,15 +627,16 @@ async def test_read_sprint_reads_the_repos_at_once(set_user_id: str) -> None:
 
 
 async def test_read_sprint_reads_the_backlog_records_off_the_event_loop(set_user_id: str) -> None:
-    # One after another, the two backlogs' DB reads alone outlast the deadline.
+    # One after another, or on the event loop, the barrier is never met.
+    both_reading = threading.Barrier(2, timeout=5)
+
     def list_backlog(_user_id: str, _repo: str) -> list[dict[str, Any]]:
-        time.sleep(0.2)
+        both_reading.wait()
         return []
 
     with (
         _two_repos(),
         patch("db.list_backlog", side_effect=list_backlog),
-        patch("tools.sprints._SPRINT_SECONDS", 0.35),
     ):
         result = await read_sprint()
 
@@ -630,9 +644,11 @@ async def test_read_sprint_reads_the_backlog_records_off_the_event_loop(set_user
 
 
 async def test_read_sprint_reads_the_usage_history_off_the_event_loop(set_user_id: str) -> None:
-    # On the event loop, the usage reads would hold the call for 2s, past the outer bound.
+    # On the event loop, the usage reads would hold the call past its own deadline.
+    release = threading.Event()
+
     def usage_by_issue(_user_id: str, _repo: str, by: str = "kind") -> dict:
-        time.sleep(0.5)
+        release.wait(3)
         return {}
 
     with (
@@ -640,7 +656,10 @@ async def test_read_sprint_reads_the_usage_history_off_the_event_loop(set_user_i
         patch("db.usage_by_issue", side_effect=usage_by_issue),
         patch("tools.sprints._SPRINT_SECONDS", 0.3),
     ):
-        result = await asyncio.wait_for(read_sprint(), 1)
+        try:
+            result = await asyncio.wait_for(read_sprint(), 5)
+        finally:
+            release.set()
 
     assert result["unreadable"] == ["owner/a", "owner/b"]
 
