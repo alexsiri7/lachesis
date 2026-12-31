@@ -722,7 +722,10 @@ def register_routes(mcp_obj: FastMCP) -> None:
         if session.get("code_challenge_method") == "S256":
             if not code_verifier:
                 raise HTTPException(status_code=400, detail="code_verifier is required")
-            if _pkce_s256(code_verifier) != session["code_challenge"]:
+            if (
+                not code_verifier.isascii()
+                or _pkce_s256(code_verifier) != session["code_challenge"]
+            ):
                 raise HTTPException(status_code=400, detail="PKCE verification failed")
 
         session_client_id = session.get("client_id", "")

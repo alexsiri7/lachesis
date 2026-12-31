@@ -609,12 +609,20 @@ def _code_exchange_form(code: str) -> dict[str, str]:
     ("override", "refusal"),
     [
         ({"code_verifier": "wrong"}, "PKCE verification failed"),
+        ({"code_verifier": "non-ascii-é"}, "PKCE verification failed"),
         ({"code_verifier": ""}, "code_verifier is required"),
         ({"redirect_uri": "https://evil.example/callback"}, "redirect_uri mismatch"),
         ({"client_id": "other-client"}, "client_id mismatch"),
         ({"grant_type": "password"}, "Unsupported grant_type"),
     ],
-    ids=["wrong_verifier", "no_verifier", "other_redirect_uri", "other_client", "other_grant"],
+    ids=[
+        "wrong_verifier",
+        "non_ascii_verifier",
+        "no_verifier",
+        "other_redirect_uri",
+        "other_client",
+        "other_grant",
+    ],
 )
 async def test_token_endpoint_refuses_a_bad_code_exchange(
     app: object,
