@@ -31,7 +31,9 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        run: pip install uv==0.14.0
+        run: |
+          uv_version=$(python3 -c 'import pathlib, re; m = re.search(r"^FROM ghcr\.io/astral-sh/uv:([^@\s]+)", pathlib.Path("mcp/Dockerfile").read_text(), re.M); assert m, "uv version not found in mcp/Dockerfile"; print(m.group(1))')
+          pip install "uv==$uv_version"
 
       - name: Audit locked runtime dependencies
         run: uv audit --preview-features audit-command --locked --no-dev

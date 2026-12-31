@@ -62,7 +62,8 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install uv==0.14.0
+          uv_version=$(python3 -c 'import pathlib, re; m = re.search(r"^FROM ghcr\.io/astral-sh/uv:([^@\s]+)", pathlib.Path("mcp/Dockerfile").read_text(), re.M); assert m, "uv version not found in mcp/Dockerfile"; print(m.group(1))')
+          pip install "uv==$uv_version"
           uv sync --locked --package lachesis-mcp
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
@@ -103,10 +104,27 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build production image
-        run: docker build -f mcp/Dockerfile -t lachesis-mcp:ci .
+        run: |
+          printf 'SECRET_KEY=ci-dummy\n' > .env
+          printf 'SECRET_KEY=ci-dummy\n' > mcp/.env
+          printf 'SECRET_KEY=ci-dummy\n' > mcp/tools/.env.local
+          mkdir -p mcp/.env.d
+          printf 'SECRET_KEY=ci-dummy\n' > mcp/.env.d/secret
+          docker build -f mcp/Dockerfile -t lachesis-mcp:ci .
 
-      - name: Verify app imports and test packages are absent
-        run: docker run --rm lachesis-mcp:ci python -c "import main, importlib.util; assert importlib.util.find_spec('pytest') is None"
+      - name: Verify app imports, test packages, and local env files are absent
+        run: |
+          docker run --rm -i lachesis-mcp:ci python - <<'EOF'
+          import importlib.util
+          from pathlib import Path
+          import main
+
+          assert importlib.util.find_spec("pytest") is None
+          for root in (Path("/app"), Path("/src")):
+              leaked = sorted(str(p) for p in root.rglob(".env*"))
+              assert not leaked, f"Local env files leaked into image: {leaked}"
+          assert not Path("/app/tests").exists(), "mcp/tests leaked into image"
+          EOF
 
   unsafe-change-tests:
     # The unsafe-change check itself runs from the base branch
