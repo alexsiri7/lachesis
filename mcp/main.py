@@ -1318,6 +1318,8 @@ async def ping(request: Request) -> JSONResponse:
 # Web UI routes
 # ---------------------------------------------------------------------------
 from web import (  # noqa: E402
+    apply_security_headers,
+    security_headers,
     web_area,
     web_callback,
     web_card,
@@ -1452,13 +1454,28 @@ def with_user_context(app: ASGIApp) -> ASGIApp:
         auth_header = headers.get(b"authorization", b"").decode("ascii", errors="replace")
         path = scope.get("path", "")
 
+        if path.startswith("/web/"):
+
+            async def _send_with_web_headers(event: MutableMapping[str, Any]) -> None:
+                if event["type"] == "http.response.start":
+                    headers_list = list(event.get("headers", []))
+                    existing = {k.lower() for k, _ in headers_list}
+                    for name, value in security_headers().items():
+                        key = name.lower().encode("ascii")
+                        if key not in existing:
+                            headers_list.append((key, value.encode("ascii")))
+                    event = {**event, "headers": headers_list}
+                await send(event)
+
+            await app(scope, receive, _send_with_web_headers)
+            return
+
         # Public paths — skip auth
         public_prefixes = (
             "/.well-known/",
             "/oauth/",
             "/healthz",
             "/ping",
-            "/web/",
         )
         if any(path.startswith(p) for p in public_prefixes):
             await app(scope, receive, send)
@@ -1551,7 +1568,9 @@ def with_user_context(app: ASGIApp) -> ASGIApp:
         # A signed-out browser at the root goes to the web view, which leads on to sign-in;
         # MCP clients never ask for HTML, so they keep the 401 below.
         if path == "/" and "text/html" in headers.get(b"accept", b"").decode("latin-1"):
-            await RedirectResponse("/web/", status_code=302)(scope, receive, send)
+            await apply_security_headers(RedirectResponse("/web/", status_code=302))(
+                scope, receive, send
+            )
             return
 
         # No token or completely invalid token → generic 401
