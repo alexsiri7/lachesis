@@ -6,6 +6,7 @@ built into ``bin/rules``.  It stays running as a worker that answers one line pe
 
 from __future__ import annotations
 
+import hashlib
 import select
 import subprocess
 import threading
@@ -24,6 +25,10 @@ _worker: subprocess.Popen[bytes] | None = None
 
 class ProvedRulesError(RuntimeError):
     """The worker could not answer."""
+
+
+class _VerificationError(ProvedRulesError):
+    """The proved rules binary did not match its recorded checksum."""
 
 
 def found(*, closed: bool, by_commit: bool, merged: bool) -> str:
@@ -56,6 +61,40 @@ def works() -> bool:
         return False
 
 
+def _verify_program() -> None:
+    """Verify ``PROGRAM`` against its sibling ``.sha256`` file before executing it."""
+    checksum_path = PROGRAM.with_name(f"{PROGRAM.name}.sha256")
+    try:
+        lines = [
+            line.strip()
+            for line in checksum_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    except (OSError, UnicodeDecodeError) as exc:
+        raise _VerificationError(
+            f"cannot read proved rules checksum {checksum_path}: {exc}"
+        ) from exc
+    if len(lines) != 1:
+        raise _VerificationError(f"invalid proved rules checksum file {checksum_path}")
+    parts = lines[0].split(maxsplit=1)
+    expected = parts[0].lower()
+    if len(expected) != 64 or not all(ch in "0123456789abcdef" for ch in expected):
+        raise _VerificationError(f"invalid proved rules checksum in {checksum_path}")
+    if len(parts) == 2 and Path(parts[1].lstrip("*")).name != PROGRAM.name:
+        raise _VerificationError(
+            f"proved rules checksum {checksum_path} names {parts[1]!r}, expected {PROGRAM.name!r}"
+        )
+    try:
+        with PROGRAM.open("rb") as handle:
+            actual = hashlib.file_digest(handle, "sha256").hexdigest()
+    except OSError as exc:
+        raise _VerificationError(f"cannot read proved rules binary {PROGRAM}: {exc}") from exc
+    if actual != expected:
+        raise _VerificationError(
+            f"proved rules checksum mismatch for {PROGRAM}: expected {expected}, got {actual}"
+        )
+
+
 def _ask(request: str) -> str:
     """Return the worker's answer, starting it if needed.  A worker that died since the last
     request is replaced once; one that fails twice on a request raises."""
@@ -64,10 +103,13 @@ def _ask(request: str) -> str:
         for _ in range(2):
             try:
                 if _worker is None:
+                    _verify_program()
                     _worker = subprocess.Popen(
                         [PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0
                     )
                 return _exchange(_worker, request)
+            except _VerificationError:
+                raise
             except (OSError, ProvedRulesError) as exc:
                 failure = exc
                 _stop()

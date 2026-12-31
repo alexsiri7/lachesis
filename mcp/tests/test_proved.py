@@ -118,12 +118,94 @@ def test_a_request_the_worker_refuses_raises_and_the_next_one_is_answered() -> N
     assert proved.is_done(["F101"])
 
 
-def test_works_says_when_the_program_cannot_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_works_says_when_the_program_cannot_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     assert proved.works()
 
+    failing = tmp_path / "rules"
+    failing.write_bytes(Path("/bin/false").read_bytes())
+    failing.chmod(0o755)
+    digest = hashlib.sha256(failing.read_bytes()).hexdigest()
+    (tmp_path / "rules.sha256").write_text(f"{digest}  rules\n", encoding="utf-8")
+
     monkeypatch.setattr(proved, "_worker", None)
-    monkeypatch.setattr(proved, "PROGRAM", Path("/bin/false"))
+    monkeypatch.setattr(proved, "PROGRAM", failing)
     assert not proved.works()
 
     monkeypatch.setattr(proved, "PROGRAM", Path("/nonexistent"))
     assert not proved.works()
+
+
+def test_checksum_mismatch_refuses_to_execute_binary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    marker = tmp_path / "executed"
+    program = tmp_path / "rules"
+    program.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    program.chmod(0o755)
+    (tmp_path / "rules.sha256").write_text(f"{'0' * 64}  rules\n", encoding="utf-8")
+
+    monkeypatch.setattr(proved, "_worker", None)
+    monkeypatch.setattr(proved, "PROGRAM", program)
+
+    with pytest.raises(proved.ProvedRulesError, match="checksum mismatch"):
+        proved.is_done(["F101"])
+    assert not proved.works()
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "checksum_content",
+    [
+        None,
+        "",
+        "not-a-sha256  rules\n",
+        f"{'0' * 64}  other\n",
+        f"{'0' * 64}  rules\n{'1' * 64}  rules\n",
+    ],
+)
+def test_missing_or_invalid_checksum_file_refuses_to_execute_binary(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    checksum_content: str | None,
+) -> None:
+    marker = tmp_path / "executed"
+    program = tmp_path / "rules"
+    program.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+    program.chmod(0o755)
+    if checksum_content is not None:
+        (tmp_path / "rules.sha256").write_text(checksum_content, encoding="utf-8")
+
+    monkeypatch.setattr(proved, "_worker", None)
+    monkeypatch.setattr(proved, "PROGRAM", program)
+
+    with pytest.raises(proved.ProvedRulesError):
+        proved.is_done(["F101"])
+    assert not proved.works()
+    assert not marker.exists()
+
+
+def test_matching_checksum_in_sha256sum_format_runs_and_rechecks_on_respawn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    program = tmp_path / "rules"
+    program.write_bytes(proved.PROGRAM.read_bytes())
+    program.chmod(0o755)
+    digest = hashlib.sha256(program.read_bytes()).hexdigest()
+    checksum = tmp_path / "rules.sha256"
+    checksum.write_text(f"{digest} *rules\n", encoding="utf-8")
+
+    monkeypatch.setattr(proved, "_worker", None)
+    monkeypatch.setattr(proved, "PROGRAM", program)
+    try:
+        assert proved.is_done(["F101"])
+        assert proved._worker is not None
+        proved._worker.kill()
+        proved._worker.wait()
+
+        checksum.write_text(f"{'f' * 64}  rules\n", encoding="utf-8")
+        with pytest.raises(proved.ProvedRulesError, match="checksum mismatch"):
+            proved.is_done(["F101"])
+    finally:
+        proved._stop()
