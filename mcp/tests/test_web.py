@@ -6,7 +6,7 @@ import os
 import sys
 import time
 from datetime import UTC, datetime, timedelta
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from web import (
     _COOKIE_NAME,
     _DISCUSS_URL_LIMIT,
+    _OAUTH_STATE_COOKIE,
     _discuss_url,
     _get_web_user_status,
     _render,
@@ -378,3 +379,95 @@ async def test_signed_out_requests_get_no_data(app: object, path: str, status: i
         resp = await client.get(path)
 
     assert resp.status_code == status
+
+
+# ---------------------------------------------------------------------------
+# Web sign-in callback
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def web_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.mcp_base_url", "https://lachesis.example.com")
+
+
+@pytest.mark.parametrize(
+    ("query", "state_cookie", "exchanged"),
+    [
+        ("code=gc&state=other", "st", False),
+        ("code=gc&state=st", None, False),
+        ("code=gc&state=st&error=access_denied", "st", False),
+        ("state=st", "st", False),
+        ("code=gc&state=st", "st", True),
+    ],
+    ids=["state_differs", "no_state_cookie", "google_error", "no_code", "exchange_refused"],
+)
+async def test_web_callback_refuses_an_unverified_sign_in(
+    app: object, web_sign_in: None, query: str, state_cookie: str | None, exchanged: bool
+) -> None:
+    cookies = {_OAUTH_STATE_COOKIE: state_cookie} if state_cookie else {}
+
+    with patch("web.exchange_google_code", new=AsyncMock(return_value=None)) as exchange:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            cookies=cookies,
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get(f"/web/callback?{query}")
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/login"
+    assert not any(_COOKIE_NAME in cookie for cookie in resp.headers.get_list("set-cookie"))
+    assert exchange.called is exchanged
+
+
+async def test_web_callback_starts_a_secure_session(app: object, web_sign_in: None) -> None:
+    user = {"id": "g", "email": _TEST_EMAIL}
+
+    with (
+        patch("web.exchange_google_code", new=AsyncMock(return_value=user)),
+        patch("web.db.upsert_user", return_value={"id": "db-uuid"}),
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            cookies={_OAUTH_STATE_COOKIE: "st"},
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get("/web/callback?code=gc&state=st")
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/"
+    cookies = {c.split("=", 1)[0]: c for c in resp.headers.get_list("set-cookie")}
+    session = cookies[_COOKIE_NAME]
+    attributes = {part.strip().lower() for part in session.split(";")[1:]}
+    assert {"httponly", "secure", "samesite=lax"} <= attributes
+    token = session.split(";")[0].split("=", 1)[1]
+    claims = jwt.decode(token, _TEST_SECRET, algorithms=["HS256"])
+    assert claims["email"] == _TEST_EMAIL
+    assert claims["lachesis_uid"] == "db-uuid"
+    assert "max-age=0" in cookies[_OAUTH_STATE_COOKIE].lower()
+
+
+@pytest.mark.parametrize(("path", "status"), [("/web/fuel", 302), ("/web/cards/projects", 401)])
+async def test_the_web_view_refuses_a_factory_token(
+    app: object, monkeypatch: pytest.MonkeyPatch, path: str, status: int
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    author = {"lachesis_uid": "db-uuid", "google_id": "g", "email": _TEST_EMAIL}
+
+    with patch("db.resolve_factory_token", return_value=author):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            cookies={_COOKIE_NAME: "lft_valid"},
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get(path)
+
+    assert resp.status_code == status
+    if status == 302:
+        assert resp.headers["location"] == "/web/login"
