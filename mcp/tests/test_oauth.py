@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -190,10 +191,9 @@ _COOKIES = {"lachesis_oauth_flow": _BROWSER}
 
 
 @pytest.fixture()
-def seeded_session(monkeypatch: pytest.MonkeyPatch) -> str:
+def seeded_session() -> str:
     """Return a signed OAuth flow state approved by ``_BROWSER``."""
-    monkeypatch.setattr("oauth.settings.secret_key", "s3cr3t")
-    from oauth import _browser_hash, _sign_flow
+    from oauth import SESSION_TTL_SECONDS, _browser_hash, _sign_flow
 
     return _sign_flow(
         {
@@ -203,6 +203,7 @@ def seeded_session(monkeypatch: pytest.MonkeyPatch) -> str:
             "code_challenge": "challenge",
             "code_challenge_method": "S256",
             "scope": "mcp",
+            "exp": int(datetime.now(UTC).timestamp()) + SESSION_TTL_SECONDS,
             "approved_by": _browser_hash(_BROWSER),
         }
     )
@@ -229,10 +230,7 @@ async def test_callback_google_error_returns_400(app: object) -> None:
 
 
 @pytest.mark.asyncio
-async def test_callback_invalid_state_returns_400(
-    app: object, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+async def test_callback_invalid_state_returns_400(app: object) -> None:
     async with httpx.AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",  # type: ignore[arg-type]
@@ -758,8 +756,13 @@ async def test_approval_needs_the_page_it_was_shown_on(app: object, configured) 
         wrong = await browser.post("/oauth/authorize/approve", data={**form, "csrf": "guess"})
         browser.cookies.clear()
         other = await browser.post("/oauth/authorize/approve", data=form)
+        neither = await browser.post(
+            "/oauth/authorize/approve",
+            data={"flow_key": form["flow_key"], "decision": "approve"},
+        )
     assert wrong.status_code == 400
     assert other.status_code == 400
+    assert neither.status_code == 400
 
 
 @pytest.mark.parametrize("approved", [False, True])
@@ -866,9 +869,92 @@ def test_flow_token_and_access_token_are_not_interchangeable(
     from starlette.exceptions import HTTPException
 
     from auth import resolve_user_id_from_jwt
-    from oauth import _pending_flow, _sign_flow, create_jwt
+    from oauth import SESSION_TTL_SECONDS, _pending_flow, _sign_flow, create_jwt
 
-    flow_token = _sign_flow({"sub": "x", "email": "a@b.c", "redirect_uri": "https://h/cb"})
+    flow_token = _sign_flow(
+        {
+            "sub": "x",
+            "email": "a@b.c",
+            "redirect_uri": "https://h/cb",
+            "exp": int(datetime.now(UTC).timestamp()) + SESSION_TTL_SECONDS,
+        }
+    )
     assert resolve_user_id_from_jwt(flow_token) is None
+    with pytest.raises(jwt.InvalidSignatureError):
+        jwt.decode(flow_token, "s3cr3t", algorithms=["HS256"])
     with pytest.raises(HTTPException):
         _pending_flow(create_jwt("x", "a@b.c"))
+
+
+async def test_forged_or_exp_less_flow_token_is_refused(app: object, configured) -> None:
+    from oauth import _FLOW_KEY, SESSION_TTL_SECONDS, _browser_hash
+
+    base_claims = {
+        "client_id": "test-client",
+        "redirect_uri": "https://client.example/cb?x=1",
+        "client_state": "st",
+        "code_challenge": "challenge",
+        "code_challenge_method": "S256",
+        "scope": "mcp",
+        "approved_by": _browser_hash(_BROWSER),
+    }
+    with_exp = {
+        **base_claims,
+        "exp": int(datetime.now(UTC).timestamp()) + SESSION_TTL_SECONDS,
+    }
+    tokens = (
+        jwt.encode(with_exp, "wrong-key", algorithm="HS256"),
+        jwt.encode(with_exp, "s3cr3t", algorithm="HS256"),
+        jwt.encode(base_claims, _FLOW_KEY, algorithm="HS256"),
+    )
+    with patch("oauth.exchange_google_code", new=AsyncMock()) as exchange:
+        async with _browser(app) as browser:
+            browser.cookies.set("lachesis_oauth_flow", _BROWSER)
+            for token in tokens:
+                consent = await browser.get("/oauth/consent", params={"flow_key": token})
+                approve = await browser.post(
+                    "/oauth/authorize/approve",
+                    data={"flow_key": token, "csrf": _BROWSER, "decision": "approve"},
+                )
+                callback = await browser.get(f"/oauth/callback?code=gc&state={token}")
+                assert consent.status_code == 400
+                assert approve.status_code == 400
+                assert callback.status_code == 400
+    exchange.assert_not_called()
+
+
+async def test_expired_flow_is_refused_and_approval_does_not_extend_it(
+    app: object, configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from oauth import SESSION_TTL_SECONDS
+
+    t0 = datetime(2026, 1, 1, tzinfo=UTC)
+    current = t0
+
+    class _FakeDatetime(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return current
+
+    monkeypatch.setattr("oauth.datetime", _FakeDatetime)
+    monkeypatch.setattr("jwt.api_jwt.datetime", _FakeDatetime)
+
+    with patch("oauth.exchange_google_code", new=AsyncMock()) as exchange:
+        async with _browser(app) as browser:
+            _, unapproved = await _consent_form(browser)
+            _, expiring = await _consent_form(browser)
+
+            current = t0 + timedelta(seconds=SESSION_TTL_SECONDS - 10)
+            approved = await browser.post("/oauth/authorize/approve", data=expiring)
+            assert approved.status_code == 302
+            state = _google_state(approved)
+
+            current = t0 + timedelta(seconds=SESSION_TTL_SECONDS + 1)
+            assert (
+                await browser.get("/oauth/consent", params={"flow_key": unapproved["flow_key"]})
+            ).status_code == 400
+            assert (
+                await browser.post("/oauth/authorize/approve", data=unapproved)
+            ).status_code == 400
+            assert (await browser.get(f"/oauth/callback?code=gc&state={state}")).status_code == 400
+    exchange.assert_not_called()

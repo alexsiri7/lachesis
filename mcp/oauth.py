@@ -26,17 +26,20 @@ import logging
 import re
 import secrets
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NotRequired, TypedDict, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 import jwt
 from mcp.server.fastmcp import FastMCP
 from starlette.exceptions import HTTPException
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
-from starlette.types import Message
+from starlette.routing import request_response
+from starlette.types import ASGIApp
 
 # db is imported at module level so a missing sqlalchemy/psycopg2 package
 # fails at startup rather than silently at login time.
@@ -59,11 +62,23 @@ MAX_REDIRECT_URIS = 5
 MAX_REDIRECT_URI_CHARS = 2000
 MAX_FLOW_CHARS = 8000
 MAX_BODY_BYTES = 16 * 1024
-# Distinct audience prevents flow tokens and access tokens from validating as each other.
-_FLOW_AUDIENCE = "lachesis-oauth-flow"
+# Process-local key so anonymous flow tokens cannot be used to test SECRET_KEY offline.
+_FLOW_KEY = secrets.token_bytes(32)
 # Ties a consent page, and the approval given on it, to the browser it was shown in.
 CONSENT_COOKIE = "lachesis_oauth_flow"
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+class _Flow(TypedDict):
+    client_state: str
+    redirect_uri: str
+    code_challenge: str
+    code_challenge_method: str
+    client_id: str
+    scope: str
+    exp: int
+    approved_by: NotRequired[str]
+
 
 _CONSENT_PAGE = """<!doctype html>
 <html lang="en">
@@ -131,25 +146,25 @@ def _same(given: str, expected: str | None) -> bool:
     return bool(expected) and secrets.compare_digest(given.encode(), str(expected).encode())
 
 
-def _sign_flow(flow: dict[str, Any]) -> str:
+def _sign_flow(flow: _Flow) -> str:
     """Sign *flow* as a short-lived HS256 token scoped to OAuth flow state."""
-    return str(jwt.encode({**flow, "aud": _FLOW_AUDIENCE}, settings.secret_key, algorithm="HS256"))
+    return str(jwt.encode(cast(dict[str, Any], flow), _FLOW_KEY, algorithm="HS256"))
 
 
-def _pending_flow(flow_key: str) -> dict[str, Any]:
+def _pending_flow(flow_key: str) -> _Flow:
     """Decode and validate the signed authorization flow in *flow_key*."""
-    if not settings.secret_key:
-        raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
     try:
-        flow: dict[str, Any] = jwt.decode(
-            flow_key, settings.secret_key, algorithms=["HS256"], audience=_FLOW_AUDIENCE
+        flow = jwt.decode(
+            flow_key,
+            _FLOW_KEY,
+            algorithms=["HS256"],
+            options={"require": ["exp"]},
         )
     except jwt.PyJWTError:
         raise HTTPException(status_code=400, detail="Invalid or expired state") from None
-    redirect_uri = flow.get("redirect_uri")
-    if not isinstance(redirect_uri, str) or not _may_receive_code(redirect_uri):
+    if not _may_receive_code(flow["redirect_uri"]):
         raise HTTPException(status_code=400, detail="redirect_uri is not allowed")
-    return flow
+    return cast(_Flow, flow)
 
 
 def _browser_hash(cookie: str) -> str:
@@ -157,19 +172,9 @@ def _browser_hash(cookie: str) -> str:
     return hashlib.sha256(cookie.encode()).hexdigest()
 
 
-def _bounded(request: Request) -> Request:
-    """Wrap *request* so reading more than ``MAX_BODY_BYTES`` raises HTTP 413."""
-    received = 0
-
-    async def receive() -> Message:
-        nonlocal received
-        message = await request.receive()
-        received += len(message.get("body", b""))
-        if received > MAX_BODY_BYTES:
-            raise HTTPException(status_code=413, detail="Request body is too large")
-        return message
-
-    return Request(request.scope, receive)
+def _limited(handler: Callable[[Request], Awaitable[Response]]) -> ASGIApp:
+    """Enforce ``MAX_BODY_BYTES`` on *handler* before it reads the request body."""
+    return RequestBodyLimitMiddleware(request_response(handler), MAX_BODY_BYTES)
 
 
 def _base_url() -> str:
@@ -375,10 +380,9 @@ def register_routes(mcp_obj: FastMCP) -> None:
     # -----------------------------------------------------------------------
     # RFC 7591: Dynamic Client Registration
     # -----------------------------------------------------------------------
-    @mcp_obj.custom_route("/oauth/register", methods=["POST"])  # type: ignore[untyped-decorator]
     async def oauth_register(request: Request) -> Response:
         try:
-            body = await _bounded(request).json()
+            body = await request.json()
         except (ValueError, RecursionError):
             body = {}
         if not isinstance(body, dict):
@@ -467,7 +471,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 "code_challenge_method": code_challenge_method,
                 "client_id": client_id,
                 "scope": scope,
-                "exp": datetime.now(UTC) + timedelta(seconds=SESSION_TTL_SECONDS),
+                "exp": int(datetime.now(UTC).timestamp()) + SESSION_TTL_SECONDS,
             }
         )
         if len(flow_key) > MAX_FLOW_CHARS:
@@ -516,9 +520,8 @@ def register_routes(mcp_obj: FastMCP) -> None:
         )
         return response
 
-    @mcp_obj.custom_route("/oauth/authorize/approve", methods=["POST"])  # type: ignore[untyped-decorator]
     async def oauth_approve(request: Request) -> Response:
-        form = await _bounded(request).form()
+        form = await request.form()
         flow_key = str(form.get("flow_key", ""))
         csrf = str(form.get("csrf", ""))
         session = _pending_flow(flow_key)
@@ -530,7 +533,8 @@ def register_routes(mcp_obj: FastMCP) -> None:
             denied = {"error": "access_denied", "state": session["client_state"]}
             return RedirectResponse(_with_query(session["redirect_uri"], denied), status_code=302)
 
-        state = _sign_flow({**session, "approved_by": _browser_hash(cookie)})
+        session["approved_by"] = _browser_hash(cookie)
+        state = _sign_flow(session)
         google_url = google_authorize_url(f"{_base_url()}/oauth/callback", state, offline=True)
         return RedirectResponse(url=google_url, status_code=302)
 
@@ -541,7 +545,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
     async def oauth_callback(request: Request) -> Response:
         qp = request.query_params
         code = qp.get("code", "")
-        state = qp.get("state", "")  # this is our flow_key
+        state = qp.get("state", "")
         error = qp.get("error", "")
 
         if error:
@@ -612,12 +616,11 @@ def register_routes(mcp_obj: FastMCP) -> None:
     # -----------------------------------------------------------------------
     # Token endpoint
     # -----------------------------------------------------------------------
-    @mcp_obj.custom_route("/oauth/token", methods=["POST"])  # type: ignore[untyped-decorator]
     async def oauth_token(request: Request) -> Response:
         if not settings.secret_key:
             raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
 
-        form = await _bounded(request).form()
+        form = await request.form()
         grant_type = str(form.get("grant_type", ""))
 
         if grant_type == "refresh_token":
@@ -669,3 +672,13 @@ def register_routes(mcp_obj: FastMCP) -> None:
             session.get("scope", "mcp"),
             lachesis_uid=session.get("lachesis_uid"),
         )
+
+    mcp_obj.custom_route("/oauth/register", methods=["POST"], name="oauth_register")(
+        _limited(oauth_register)
+    )
+    mcp_obj.custom_route("/oauth/authorize/approve", methods=["POST"], name="oauth_approve")(
+        _limited(oauth_approve)
+    )
+    mcp_obj.custom_route("/oauth/token", methods=["POST"], name="oauth_token")(
+        _limited(oauth_token)
+    )
