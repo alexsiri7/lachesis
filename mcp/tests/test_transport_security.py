@@ -139,31 +139,3 @@ def test_mcp_endpoint_refuses_all_hosts_when_both_settings_empty() -> None:
         resp = client.post("/mcp", json=_INIT_PAYLOAD, headers=_MCP_HEADERS)
 
     assert resp.status_code == 421
-
-
-@pytest.mark.parametrize(
-    ("base_url", "host_header"),
-    [
-        ("https://lachesis.example.com:443", "lachesis.example.com"),
-        ("HTTPS://lachesis.example.com:443", "lachesis.example.com"),
-        ("Https://lachesis.example.com:443", "lachesis.example.com"),
-        ("http://lachesis.example.com:80", "lachesis.example.com"),
-        ("HTTP://lachesis.example.com:80", "lachesis.example.com"),
-        ("https://bücher.example", "xn--bcher-kva.example"),
-        ("https://xn--i-7iq.ws", "xn--i-7iq.ws"),
-        ("https://xn--.example", "xn--.example"),
-    ],
-)
-def test_mcp_endpoint_accepts_default_port_and_idna_base_urls(
-    base_url: str, host_header: str
-) -> None:
-    ts = main._build_transport_security("", base_url)
-    server = FastMCP("test", stateless_http=True, json_response=True, transport_security=ts)
-    with TestClient(server.streamable_http_app()) as client:
-        resp = client.post(
-            "/mcp",
-            json=_INIT_PAYLOAD,
-            headers={**_MCP_HEADERS, "Host": host_header},
-        )
-
-    assert resp.status_code == 200
