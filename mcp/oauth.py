@@ -245,7 +245,8 @@ def _issue_token_response(
     scope: str,
     lachesis_uid: str | None = None,
     *,
-    sid: str | None = None,
+    grant: str | None = None,
+    prev_sid: str | None = None,
     replaces: str | None = None,
 ) -> JSONResponse:
     """RFC 6749 token response with a fresh access_token + rotated refresh_token.
@@ -256,14 +257,15 @@ def _issue_token_response(
     if not settings.secret_key:
         raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
 
-    grant = sid.split(".")[0] if sid else secrets.token_urlsafe(16)
-    new_sid = f"{grant}.{secrets.token_urlsafe(16)}"
+    grant = grant or secrets.token_urlsafe(16)
+    new_sid = secrets.token_urlsafe(16)
     access_token = create_jwt(user_id, email, lachesis_uid, sid=new_sid)
     expires_at = datetime.now(UTC) + timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS)
     refresh_token = str(
         jwt.encode(
             {
                 "sub": user_id,
+                "grant": grant,
                 "sid": new_sid,
                 "jti": secrets.token_urlsafe(32),
                 "aud": REFRESH_AUDIENCE,
@@ -273,14 +275,17 @@ def _issue_token_response(
             algorithm="HS256",
         )
     )
-    data = {
+    data: dict[str, Any] = {
         "user_id": user_id,
         "email": email,
         "lachesis_uid": lachesis_uid,
         "client_id": client_id,
         "scope": scope,
+        "grant": grant,
         "sid": new_sid,
     }
+    if prev_sid:
+        data["prev_sid"] = prev_sid
     if replaces is None:
         _db.upsert_refresh_token(refresh_token, data, expires_at)
     elif not _db.rotate_refresh_token(replaces, refresh_token, data, expires_at):
@@ -297,28 +302,25 @@ def _issue_token_response(
 
 
 def _revoke_if_reused(refresh_token: str) -> None:
-    """Revoke the active grant if *refresh_token* is a valid signed token spent past grace."""
+    """Revoke the active grant if *refresh_token* is a valid signed spent token.
+
+    An immediate predecessor presented within ``REFRESH_REUSE_GRACE_SECONDS`` of
+    the latest rotation is tolerated so ordinary client retries do not revoke
+    the session.
+    """
     try:
         claims = jwt.decode(
             refresh_token,
             settings.secret_key,
             algorithms=["HS256"],
             audience=REFRESH_AUDIENCE,
-            options={"require": ["exp", "sub", "sid"]},
+            options={"require": ["exp", "sub", "grant", "sid"]},
         )
     except jwt.PyJWTError:
         return
-    sub = claims.get("sub")
-    sid = claims.get("sid")
-    if not isinstance(sub, str) or not sub or not isinstance(sid, str) or not sid:
-        return
-    grant = sid.split(".")[0]
-    if not grant:
-        return
-    cutoff = datetime.now(UTC) + timedelta(
-        seconds=REFRESH_TOKEN_TTL_SECONDS - REFRESH_REUSE_GRACE_SECONDS
-    )
-    if _db.revoke_refresh_grant(sub, grant, cutoff):
+    if _db.revoke_refresh_grant(
+        claims["sub"], claims["grant"], claims["sid"], REFRESH_REUSE_GRACE_SECONDS
+    ):
         logger.warning("MCP OAuth: spent refresh token presented; session revoked")
 
 
@@ -691,7 +693,8 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 session["client_id"],
                 session.get("scope", "mcp"),
                 lachesis_uid=session.get("lachesis_uid"),
-                sid=session.get("sid"),
+                grant=session.get("grant"),
+                prev_sid=session.get("sid"),
                 replaces=refresh_token,
             )
 

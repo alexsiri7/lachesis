@@ -14,9 +14,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from alembic.operations import Operations
+from alembic.runtime.migration import MigrationContext
 from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.exc import IntegrityError
 
 import db
+from settings import Settings
 
 _ACCEPTANCE_URL = os.environ.get("ACCEPTANCE_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(
@@ -24,32 +28,24 @@ pytestmark = pytest.mark.skipif(
     reason="ACCEPTANCE_DATABASE_URL is not set",
 )
 
-_MIGRATION_042 = (
-    Path(__file__).resolve().parent.parent / "alembic" / "versions" / "042_hash_refresh_tokens.py"
-)
+_VERSIONS_DIR = Path(__file__).resolve().parent.parent / "alembic" / "versions"
+_MIGRATION_003 = _VERSIONS_DIR / "003_oauth_persistence.py"
+_MIGRATION_042 = _VERSIONS_DIR / "042_hash_refresh_tokens.py"
 
 
-def _sqlalchemy_url(url: str) -> str:
-    if url.startswith("postgres://"):
-        return "postgresql+psycopg2://" + url.removeprefix("postgres://")
-    if url.startswith("postgresql://"):
-        return "postgresql+psycopg2://" + url.removeprefix("postgresql://")
-    return url
-
-
-def _load_migration_042_sql() -> str:
-    spec = importlib.util.spec_from_file_location("migration_042", _MIGRATION_042)
+def _load_migration(path: Path) -> Any:
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return str(mod.HASH_STORED_TOKENS)
+    return mod
 
 
 @pytest.fixture()
 def pg_refresh_table(monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
-    """Create an isolated Postgres schema with migration 003's table and patch db._engine."""
+    """Create an isolated Postgres schema with migration 003's tables and patch db._engine."""
     schema = f"test_rt_{secrets.token_hex(8)}"
-    sa_url = _sqlalchemy_url(_ACCEPTANCE_URL)
+    sa_url = Settings(database_url=_ACCEPTANCE_URL).sqlalchemy_database_url
     admin = create_engine(sa_url)
     with admin.begin() as conn:
         conn.execute(text(f'CREATE SCHEMA "{schema}"'))
@@ -60,19 +56,9 @@ def pg_refresh_table(monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
         max_overflow=4,
         connect_args={"options": f"-csearch_path={schema}"},
     )
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                """
-                CREATE TABLE lachesis_refresh_tokens (
-                    token TEXT PRIMARY KEY NOT NULL,
-                    data JSONB NOT NULL,
-                    expires_at TIMESTAMPTZ NOT NULL,
-                    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-                )
-                """
-            )
-        )
+    migration_003 = _load_migration(_MIGRATION_003)
+    with engine.begin() as conn, Operations.context(MigrationContext.configure(conn)):
+        migration_003.upgrade()
     monkeypatch.setattr(db, "_engine", lambda: engine)
     try:
         yield engine
@@ -91,7 +77,7 @@ def _stored_tokens(engine: Engine) -> list[str]:
 def test_upsert_stores_sha256_hash_and_get_matches_raw_token(pg_refresh_table: Engine) -> None:
     raw = "raw-refresh-token-" + secrets.token_urlsafe(24)
     expected_hash = hashlib.sha256(raw.encode()).hexdigest()
-    data: dict[str, Any] = {"user_id": "u1", "client_id": "c1", "sid": "g1.r1"}
+    data: dict[str, Any] = {"user_id": "u1", "client_id": "c1", "grant": "g1", "sid": "r1"}
 
     db.upsert_refresh_token(raw, data, datetime.now(UTC) + timedelta(days=30))
 
@@ -120,7 +106,7 @@ def test_migration_042_hashes_plaintext_rows_idempotently(pg_refresh_table: Engi
             },
         )
 
-    stmt = _load_migration_042_sql()
+    stmt = str(_load_migration(_MIGRATION_042).HASH_STORED_TOKENS)
     with pg_refresh_table.begin() as conn:
         assert conn.exec_driver_sql(stmt).rowcount == 1
     with pg_refresh_table.begin() as conn:
@@ -133,7 +119,7 @@ def test_concurrent_rotations_have_exactly_one_winner(pg_refresh_table: Engine) 
     current = "initial-" + secrets.token_urlsafe(16)
     db.upsert_refresh_token(
         current,
-        {"user_id": "u1", "client_id": "c1", "sid": "grant1.0"},
+        {"user_id": "u1", "client_id": "c1", "grant": "grant1", "sid": "s0"},
         datetime.now(UTC) + timedelta(days=30),
     )
 
@@ -156,7 +142,12 @@ def test_concurrent_rotations_have_exactly_one_winner(pg_refresh_table: Engine) 
             won = db.rotate_refresh_token(
                 old_tok,
                 new_tok,
-                {"user_id": "u1", "client_id": "c1", "sid": f"grant1.{rnd}.{idx}"},
+                {
+                    "user_id": "u1",
+                    "client_id": "c1",
+                    "grant": "grant1",
+                    "sid": f"s-{rnd}-{idx}",
+                },
                 datetime.now(UTC) + timedelta(days=30),
             )
             res[idx] = won
@@ -176,31 +167,89 @@ def test_concurrent_rotations_have_exactly_one_winner(pg_refresh_table: Engine) 
         assert db.get_refresh_token(current) is not None
 
 
-def test_revoke_refresh_grant_respects_grace_window_and_other_grants(
+def test_failed_rotation_leaves_old_token_usable(pg_refresh_table: Engine) -> None:
+    """When storing the rotated token fails in Postgres, the old token remains live."""
+    with pg_refresh_table.begin() as conn:
+        conn.execute(
+            text(
+                "ALTER TABLE lachesis_refresh_tokens "
+                "ADD CONSTRAINT test_reject_store CHECK (data->>'reject' IS NULL)"
+            )
+        )
+
+    old_tok = "old-" + secrets.token_urlsafe(16)
+    old_data = {"user_id": "u1", "client_id": "c1", "grant": "g1", "sid": "s0"}
+    expires = datetime.now(UTC) + timedelta(days=30)
+    db.upsert_refresh_token(old_tok, old_data, expires)
+
+    with pytest.raises(IntegrityError):
+        db.rotate_refresh_token(
+            old_tok,
+            "new-" + secrets.token_urlsafe(16),
+            {"user_id": "u1", "client_id": "c1", "grant": "g1", "sid": "s1", "reject": "1"},
+            expires,
+        )
+
+    assert db.get_refresh_token(old_tok) == old_data
+
+
+def test_revoke_refresh_grant_grace_and_predecessor_rules(
     pg_refresh_table: Engine,
 ) -> None:
-    now = datetime.now(UTC)
-    ttl = timedelta(days=30)
-    grace = timedelta(seconds=60)
-    cutoff = now + ttl - grace
-
-    just_issued = "just-issued"
+    expires = datetime.now(UTC) + timedelta(days=30)
     other_grant = "other-grant"
     db.upsert_refresh_token(
-        just_issued,
-        {"user_id": "u1", "client_id": "c1", "sid": "g1.new"},
-        now + ttl,
-    )
-    db.upsert_refresh_token(
         other_grant,
-        {"user_id": "u1", "client_id": "c1", "sid": "g2.old"},
-        now + ttl - timedelta(minutes=5),
+        {"user_id": "u1", "client_id": "c1", "grant": "g2", "sid": "g2-s0"},
+        expires,
     )
 
-    assert db.revoke_refresh_grant("u1", "g1", cutoff) is False
-    assert db.get_refresh_token(just_issued) is not None
+    # Rotate g1 twice: t0 (s0) -> t1 (s1) -> t2 (s2, prev_sid=s1), all just issued.
+    t0, t1, t2 = "t0", "t1", "t2"
+    db.upsert_refresh_token(
+        t0, {"user_id": "u1", "client_id": "c1", "grant": "g1", "sid": "s0"}, expires
+    )
+    assert db.rotate_refresh_token(
+        t0,
+        t1,
+        {"user_id": "u1", "client_id": "c1", "grant": "g1", "sid": "s1", "prev_sid": "s0"},
+        expires,
+    )
+    assert db.rotate_refresh_token(
+        t1,
+        t2,
+        {"user_id": "u1", "client_id": "c1", "grant": "g1", "sid": "s2", "prev_sid": "s1"},
+        expires,
+    )
 
-    # Outside the grace window (e.g. 61s after issuance): g1 is revoked, g2 stays.
-    assert db.revoke_refresh_grant("u1", "g1", cutoff + timedelta(seconds=61)) is True
-    assert db.get_refresh_token(just_issued) is None
+    # Immediate predecessor (s1) within 60s grace leaves t2 alive.
+    assert db.revoke_refresh_grant("u1", "g1", "s1", 60) is False
+    assert db.get_refresh_token(t2) is not None
+
+    # Older token (s0, two rotations old) revokes t2 immediately even while t2 is fresh.
+    assert db.revoke_refresh_grant("u1", "g1", "s0", 60) is True
+    assert db.get_refresh_token(t2) is None
+    assert db.get_refresh_token(other_grant) is not None
+
+    # Immediate predecessor presented after the 60s grace window revokes the grant.
+    t3, t4 = "t3", "t4"
+    db.upsert_refresh_token(
+        t3, {"user_id": "u1", "client_id": "c1", "grant": "g3", "sid": "s3"}, expires
+    )
+    assert db.rotate_refresh_token(
+        t3,
+        t4,
+        {"user_id": "u1", "client_id": "c1", "grant": "g3", "sid": "s4", "prev_sid": "s3"},
+        expires,
+    )
+    with pg_refresh_table.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE lachesis_refresh_tokens "
+                "SET created_at = now() - interval '61 seconds' "
+                "WHERE data->>'grant' = 'g3'"
+            )
+        )
+    assert db.revoke_refresh_grant("u1", "g3", "s3", 60) is True
+    assert db.get_refresh_token(t4) is None
     assert db.get_refresh_token(other_grant) is not None

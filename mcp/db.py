@@ -298,7 +298,8 @@ def get_oauth_client(client_id: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
-def _token_hash(token: str) -> str:
+def token_hash(token: str) -> str:
+    """Return the SHA-256 hex digest used to store and match opaque tokens."""
     return hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -310,14 +311,15 @@ def upsert_refresh_token(token: str, data: dict[str, Any], expires_at: datetime)
         VALUES (:token, CAST(:data AS jsonb), :expires_at)
         ON CONFLICT (token) DO UPDATE
             SET data = EXCLUDED.data,
-                expires_at = EXCLUDED.expires_at
+                expires_at = EXCLUDED.expires_at,
+                created_at = now()
         """
     )
     with _engine().begin() as conn:
         conn.execute(
             sql,
             {
-                "token": _token_hash(token),
+                "token": token_hash(token),
                 "data": json.dumps(data, default=str),
                 "expires_at": expires_at,
             },
@@ -333,7 +335,7 @@ def get_refresh_token(token: str) -> dict[str, Any] | None:
         """
     )
     with _engine().connect() as conn:
-        result = conn.execute(sql, {"token": _token_hash(token)})
+        result = conn.execute(sql, {"token": token_hash(token)})
         row = result.mappings().first()
     if row is None:
         return None
@@ -344,43 +346,49 @@ def rotate_refresh_token(old: str, new: str, data: dict[str, Any], expires_at: d
     """Atomically replace *old* (if live) with *new*, storing only SHA-256 hashes."""
     sql = text(
         """
-        WITH spent AS (
-            DELETE FROM lachesis_refresh_tokens
-            WHERE token = :old AND expires_at > now()
-            RETURNING token
-        )
-        INSERT INTO lachesis_refresh_tokens (token, data, expires_at)
-        SELECT :token, CAST(:data AS jsonb), CAST(:expires_at AS timestamptz) FROM spent
-        RETURNING token
-        """
-    )
-    with _engine().begin() as conn:
-        row = conn.execute(
-            sql,
-            {
-                "old": _token_hash(old),
-                "token": _token_hash(new),
-                "data": json.dumps(data, default=str),
-                "expires_at": expires_at,
-            },
-        ).first()
-    return row is not None
-
-
-def revoke_refresh_grant(user_id: str, grant: str, expires_by: datetime) -> bool:
-    """Delete *user_id*'s active token for *grant* when issued before the grace window."""
-    sql = text(
-        """
-        DELETE FROM lachesis_refresh_tokens
-        WHERE split_part(data->>'sid', '.', 1) = :grant
-          AND data->>'user_id' = :user_id
-          AND expires_at <= :expires_by
+        UPDATE lachesis_refresh_tokens
+        SET token = :token,
+            data = CAST(:data AS jsonb),
+            expires_at = :expires_at,
+            created_at = now()
+        WHERE token = :old AND expires_at > now()
         """
     )
     with _engine().begin() as conn:
         result = conn.execute(
             sql,
-            {"grant": grant, "user_id": user_id, "expires_by": expires_by},
+            {
+                "old": token_hash(old),
+                "token": token_hash(new),
+                "data": json.dumps(data, default=str),
+                "expires_at": expires_at,
+            },
+        )
+    return result.rowcount > 0
+
+
+def revoke_refresh_grant(user_id: str, grant: str, presented_sid: str, grace_seconds: int) -> bool:
+    """Delete *user_id*'s active token for *grant* unless *presented_sid* is in grace."""
+    sql = text(
+        """
+        DELETE FROM lachesis_refresh_tokens
+        WHERE data->>'grant' = :grant
+          AND data->>'user_id' = :user_id
+          AND (
+              data->>'prev_sid' IS DISTINCT FROM :presented_sid
+              OR created_at <= now() - make_interval(secs => :grace_seconds)
+          )
+        """
+    )
+    with _engine().begin() as conn:
+        result = conn.execute(
+            sql,
+            {
+                "grant": grant,
+                "user_id": user_id,
+                "presented_sid": presented_sid,
+                "grace_seconds": grace_seconds,
+            },
         )
     return result.rowcount > 0
 

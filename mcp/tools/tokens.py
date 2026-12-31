@@ -2,20 +2,16 @@
 
 from __future__ import annotations
 
-import hashlib
 import secrets
 from typing import Any
 
 import db
 from auth import via_factory_token
+from db import token_hash as token_hash
 
 from .repos import _require_user_id
 
 TOKEN_PREFIX = "lft_"
-
-
-def token_hash(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def _require_signed_in() -> str:

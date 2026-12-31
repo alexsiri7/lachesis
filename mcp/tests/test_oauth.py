@@ -471,12 +471,15 @@ async def test_token_endpoint_authorization_code_calls_upsert_refresh_token(
     rt, rt_data, _expires = mock_upsert.call_args[0]
     assert rt_data["user_id"] == "uid123"
     assert rt_data["email"] == "allowed@example.com"
-    assert "." in rt_data["sid"]
+    assert rt_data["grant"]
+    assert rt_data["sid"]
+    assert "prev_sid" not in rt_data
     claims = jwt.decode(resp.json()["access_token"], options={"verify_signature": False})
     assert rt_data["sid"] == claims["sid"]
     assert rt == resp.json()["refresh_token"]
     rt_claims = jwt.decode(rt, "test-secret", algorithms=["HS256"], audience="lachesis-refresh")
     assert rt_claims["sub"] == "uid123"
+    assert rt_claims["grant"] == rt_data["grant"]
     assert rt_claims["sid"] == rt_data["sid"]
     assert "jti" in rt_claims
 
@@ -521,7 +524,8 @@ _STORED_REFRESH_DATA = {
     "lachesis_uid": "db-uuid-456",
     "client_id": "test-client",
     "scope": "mcp",
-    "sid": "grant-1.rand-1",
+    "grant": "grant-1",
+    "sid": "rand-1",
 }
 
 
@@ -576,8 +580,45 @@ async def test_token_endpoint_refresh_token_grant_rotates_old_token(
     assert old_rt == "old-rt-abc"
     assert new_rt == resp.json()["refresh_token"]
     assert new_rt != "old-rt-abc"
-    assert rt_data["sid"].startswith("grant-1.")
-    assert rt_data["sid"] != "grant-1.rand-1"
+    assert rt_data["grant"] == "grant-1"
+    assert rt_data["sid"] != "rand-1"
+    assert rt_data["prev_sid"] == "rand-1"
+    access_claims = jwt.decode(resp.json()["access_token"], options={"verify_signature": False})
+    assert access_claims["sid"] == rt_data["sid"]
+
+
+@pytest.mark.asyncio
+async def test_token_endpoint_refresh_token_grant_handles_row_without_sid_or_grant(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Legacy stored rows lacking sid/grant refresh cleanly and start a tracked grant."""
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
+    legacy_row = {
+        "user_id": "uid123",
+        "email": "allowed@example.com",
+        "lachesis_uid": "db-uuid-456",
+        "client_id": "test-client",
+        "scope": "mcp",
+    }
+    with (
+        patch("oauth._db.get_refresh_token", return_value=legacy_row),
+        patch("oauth._db.rotate_refresh_token", return_value=True) as mock_rotate,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.post(
+                "/oauth/token",
+                data={"grant_type": "refresh_token", "refresh_token": "legacy-rt"},
+            )
+    assert resp.status_code == 200
+    old_rt, _new_rt, rt_data, _expires = mock_rotate.call_args[0]
+    assert old_rt == "legacy-rt"
+    assert rt_data["grant"]
+    assert rt_data["sid"]
+    assert "prev_sid" not in rt_data
     access_claims = jwt.decode(resp.json()["access_token"], options={"verify_signature": False})
     assert access_claims["sid"] == rt_data["sid"]
 
@@ -712,14 +753,15 @@ async def test_token_endpoint_refresh_token_grant_invalid_token_returns_400(
 async def test_token_endpoint_refresh_token_grant_reused_signed_token_revokes_grant(
     app: object, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A spent signed refresh token revokes its grant with the grace-window cutoff."""
-    from oauth import REFRESH_AUDIENCE, REFRESH_REUSE_GRACE_SECONDS, REFRESH_TOKEN_TTL_SECONDS
+    """A spent signed refresh token checks revocation with its user, grant, sid, and grace."""
+    from oauth import REFRESH_AUDIENCE, REFRESH_REUSE_GRACE_SECONDS
 
     monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
     reused = jwt.encode(
         {
             "sub": "uid123",
-            "sid": "grant-9.spent",
+            "grant": "grant-9",
+            "sid": "spent-sid",
             "jti": "jti-1",
             "aud": REFRESH_AUDIENCE,
             "exp": int((datetime.now(UTC) + timedelta(days=1)).timestamp()),
@@ -727,7 +769,6 @@ async def test_token_endpoint_refresh_token_grant_reused_signed_token_revokes_gr
         "test-secret",
         algorithm="HS256",
     )
-    before = datetime.now(UTC)
     with (
         patch("oauth._db.get_refresh_token", return_value=None),
         patch("oauth._db.revoke_refresh_grant", return_value=True) as mock_revoke,
@@ -741,14 +782,10 @@ async def test_token_endpoint_refresh_token_grant_reused_signed_token_revokes_gr
                 "/oauth/token",
                 data={"grant_type": "refresh_token", "refresh_token": reused},
             )
-    after = datetime.now(UTC)
     assert resp.status_code == 400
-    mock_revoke.assert_called_once()
-    user_id, grant, cutoff = mock_revoke.call_args[0]
-    assert user_id == "uid123"
-    assert grant == "grant-9"
-    offset = timedelta(seconds=REFRESH_TOKEN_TTL_SECONDS - REFRESH_REUSE_GRACE_SECONDS)
-    assert before + offset <= cutoff <= after + offset
+    mock_revoke.assert_called_once_with(
+        "uid123", "grant-9", "spent-sid", REFRESH_REUSE_GRACE_SECONDS
+    )
     assert "session revoked" in caplog.text
     assert reused not in caplog.text
 
