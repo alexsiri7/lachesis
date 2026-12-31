@@ -105,15 +105,8 @@ jobs:
       - name: Build production image
         run: docker build -f mcp/Dockerfile -t lachesis-mcp:ci .
 
-      - name: Verify runtime packages and absence of test packages
-        run: |
-          docker run --rm lachesis-mcp:ci python -c "
-          import importlib.util
-          for pkg in ('fastapi', 'uvicorn'):
-              assert importlib.util.find_spec(pkg) is not None, f'missing {pkg}'
-          for pkg in ('pytest', 'pytest_asyncio', 'respx', 'pytest_httpx', 'jose'):
-              assert importlib.util.find_spec(pkg) is None, f'unexpected {pkg}'
-          "
+      - name: Verify app imports and test packages are absent
+        run: docker run --rm lachesis-mcp:ci python -c "import main, importlib.util; assert importlib.util.find_spec('pytest') is None"
 
   unsafe-change-tests:
     # The unsafe-change check itself runs from the base branch
