@@ -26,26 +26,28 @@ import logging
 import re
 import secrets
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, NotRequired, TypedDict, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 import jwt
 from mcp.server.fastmcp import FastMCP
 from starlette.exceptions import HTTPException
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.routing import request_response
+from starlette.types import ASGIApp
 
 # db is imported at module level so a missing sqlalchemy/psycopg2 package
 # fails at startup rather than silently at login time.
 import db as _db
 from oauth_state import (
     auth_codes,
-    cleanup_and_get,
     cleanup_and_pop,
     cleanup_and_store,
-    oauth_sessions,
 )
 from settings import email_allowed, settings
 
@@ -58,9 +60,25 @@ REFRESH_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days
 
 MAX_REDIRECT_URIS = 5
 MAX_REDIRECT_URI_CHARS = 2000
+MAX_FLOW_CHARS = 8000
+MAX_BODY_BYTES = 16 * 1024
+# Process-local key so anonymous flow tokens cannot be used to test SECRET_KEY offline.
+_FLOW_KEY = secrets.token_bytes(32)
 # Ties a consent page, and the approval given on it, to the browser it was shown in.
 CONSENT_COOKIE = "lachesis_oauth_flow"
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+class _Flow(TypedDict):
+    client_state: str
+    redirect_uri: str
+    code_challenge: str
+    code_challenge_method: str
+    client_id: str
+    scope: str
+    exp: int
+    approved_by: NotRequired[str]
+
 
 _CONSENT_PAGE = """<!doctype html>
 <html lang="en">
@@ -128,14 +146,35 @@ def _same(given: str, expected: str | None) -> bool:
     return bool(expected) and secrets.compare_digest(given.encode(), str(expected).encode())
 
 
-def _pending_flow(flow_key: str) -> dict[str, Any]:
-    """The authorization waiting under *flow_key*, whose redirect URI may receive a code."""
-    session = cleanup_and_get(oauth_sessions, flow_key)
-    if not session:
-        raise HTTPException(status_code=400, detail="Invalid or expired state")
-    if not _may_receive_code(session["redirect_uri"]):
+def _sign_flow(flow: _Flow) -> str:
+    """Sign *flow* as a short-lived HS256 token scoped to OAuth flow state."""
+    return str(jwt.encode(cast(dict[str, Any], flow), _FLOW_KEY, algorithm="HS256"))
+
+
+def _pending_flow(flow_key: str) -> _Flow:
+    """Decode and validate the signed authorization flow in *flow_key*."""
+    try:
+        flow = jwt.decode(
+            flow_key,
+            _FLOW_KEY,
+            algorithms=["HS256"],
+            options={"require": ["exp"]},
+        )
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=400, detail="Invalid or expired state") from None
+    if not _may_receive_code(flow["redirect_uri"]):
         raise HTTPException(status_code=400, detail="redirect_uri is not allowed")
-    return session
+    return cast(_Flow, flow)
+
+
+def _browser_hash(cookie: str) -> str:
+    """SHA-256 hex digest of the consent cookie so the raw secret never enters a URL."""
+    return hashlib.sha256(cookie.encode()).hexdigest()
+
+
+def _limited(handler: Callable[[Request], Awaitable[Response]]) -> ASGIApp:
+    """Enforce ``MAX_BODY_BYTES`` on *handler* before it reads the request body."""
+    return RequestBodyLimitMiddleware(request_response(handler), MAX_BODY_BYTES)
 
 
 def _base_url() -> str:
@@ -341,11 +380,10 @@ def register_routes(mcp_obj: FastMCP) -> None:
     # -----------------------------------------------------------------------
     # RFC 7591: Dynamic Client Registration
     # -----------------------------------------------------------------------
-    @mcp_obj.custom_route("/oauth/register", methods=["POST"])  # type: ignore[untyped-decorator]
     async def oauth_register(request: Request) -> Response:
         try:
             body = await request.json()
-        except Exception:
+        except (ValueError, RecursionError):
             body = {}
         if not isinstance(body, dict):
             body = {}
@@ -425,10 +463,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 status_code=400, detail="redirect_uri not registered for this client"
             )
 
-        flow_key = secrets.token_urlsafe(32)
-        cleanup_and_store(
-            oauth_sessions,
-            flow_key,
+        flow_key = _sign_flow(
             {
                 "client_state": client_state,
                 "redirect_uri": redirect_uri,
@@ -436,13 +471,14 @@ def register_routes(mcp_obj: FastMCP) -> None:
                 "code_challenge_method": code_challenge_method,
                 "client_id": client_id,
                 "scope": scope,
-                "expires_at": datetime.now(UTC) + timedelta(seconds=SESSION_TTL_SECONDS),
-            },
+                "exp": int(datetime.now(UTC).timestamp()) + SESSION_TTL_SECONDS,
+            }
         )
+        if len(flow_key) > MAX_FLOW_CHARS:
+            raise HTTPException(status_code=400, detail="Authorization request is too long")
         logger.info(
-            "MCP OAuth: authorize → consent page for client %s (flow %s…)",
+            "MCP OAuth: authorize → consent page for client %s",
             client_id,
-            flow_key[:12],
         )
         consent_url = f"{_base_url()}/oauth/consent?{urlencode({'flow_key': flow_key})}"
         return RedirectResponse(url=consent_url, status_code=302)
@@ -455,12 +491,12 @@ def register_routes(mcp_obj: FastMCP) -> None:
         flow_key = request.query_params.get("flow_key", "")
         session = _pending_flow(flow_key)
         client = _db.get_oauth_client(session["client_id"]) or {}
-        session["csrf"] = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(32)
         page = _CONSENT_PAGE.format(
             client_name=html.escape(str(client.get("client_name") or "(unnamed)")),
             host=html.escape(urlsplit(session["redirect_uri"]).hostname or ""),
             flow_key=html.escape(flow_key),
-            csrf=session["csrf"],
+            csrf=csrf,
         )
         response = HTMLResponse(
             page,
@@ -475,7 +511,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
         )
         response.set_cookie(
             CONSENT_COOKIE,
-            session["csrf"],
+            csrf,
             max_age=SESSION_TTL_SECONDS,
             path="/oauth/",
             httponly=True,
@@ -484,23 +520,22 @@ def register_routes(mcp_obj: FastMCP) -> None:
         )
         return response
 
-    @mcp_obj.custom_route("/oauth/authorize/approve", methods=["POST"])  # type: ignore[untyped-decorator]
     async def oauth_approve(request: Request) -> Response:
         form = await request.form()
         flow_key = str(form.get("flow_key", ""))
         csrf = str(form.get("csrf", ""))
         session = _pending_flow(flow_key)
         cookie = request.cookies.get(CONSENT_COOKIE, "")
-        if not _same(csrf, session.get("csrf")) or not _same(cookie, session.get("csrf")):
+        if not _same(csrf, cookie):
             raise HTTPException(status_code=400, detail="Consent could not be verified")
 
         if form.get("decision") != "approve":
-            cleanup_and_pop(oauth_sessions, flow_key)
             denied = {"error": "access_denied", "state": session["client_state"]}
             return RedirectResponse(_with_query(session["redirect_uri"], denied), status_code=302)
 
-        session["approved_by"] = cookie
-        google_url = google_authorize_url(f"{_base_url()}/oauth/callback", flow_key, offline=True)
+        session["approved_by"] = _browser_hash(cookie)
+        state = _sign_flow(session)
+        google_url = google_authorize_url(f"{_base_url()}/oauth/callback", state, offline=True)
         return RedirectResponse(url=google_url, status_code=302)
 
     # -----------------------------------------------------------------------
@@ -510,7 +545,7 @@ def register_routes(mcp_obj: FastMCP) -> None:
     async def oauth_callback(request: Request) -> Response:
         qp = request.query_params
         code = qp.get("code", "")
-        state = qp.get("state", "")  # this is our flow_key
+        state = qp.get("state", "")
         error = qp.get("error", "")
 
         if error:
@@ -522,10 +557,9 @@ def register_routes(mcp_obj: FastMCP) -> None:
         # Anyone can start a flow and build the Google URL for it, so the browser Google
         # sends back must be the one that approved it on the consent page.
         session = _pending_flow(state)
-        if not _same(request.cookies.get(CONSENT_COOKIE, ""), session.get("approved_by")):
+        browser = _browser_hash(request.cookies.get(CONSENT_COOKIE, ""))
+        if not _same(browser, session.get("approved_by")):
             raise HTTPException(status_code=400, detail="Consent could not be verified")
-        if not cleanup_and_pop(oauth_sessions, state):
-            raise HTTPException(status_code=400, detail="Invalid or expired state")
 
         callback_uri = f"{_base_url()}/oauth/callback"
         user_data = await exchange_google_code(code, callback_uri)
@@ -582,7 +616,6 @@ def register_routes(mcp_obj: FastMCP) -> None:
     # -----------------------------------------------------------------------
     # Token endpoint
     # -----------------------------------------------------------------------
-    @mcp_obj.custom_route("/oauth/token", methods=["POST"])  # type: ignore[untyped-decorator]
     async def oauth_token(request: Request) -> Response:
         if not settings.secret_key:
             raise HTTPException(status_code=501, detail="SECRET_KEY not configured")
@@ -639,3 +672,13 @@ def register_routes(mcp_obj: FastMCP) -> None:
             session.get("scope", "mcp"),
             lachesis_uid=session.get("lachesis_uid"),
         )
+
+    mcp_obj.custom_route("/oauth/register", methods=["POST"], name="oauth_register")(
+        _limited(oauth_register)
+    )
+    mcp_obj.custom_route("/oauth/authorize/approve", methods=["POST"], name="oauth_approve")(
+        _limited(oauth_approve)
+    )
+    mcp_obj.custom_route("/oauth/token", methods=["POST"], name="oauth_token")(
+        _limited(oauth_token)
+    )

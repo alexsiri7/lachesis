@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -191,13 +192,10 @@ _COOKIES = {"lachesis_oauth_flow": _BROWSER}
 
 @pytest.fixture()
 def seeded_session() -> str:
-    """Pre-seed a valid OAuth session and return the flow_key."""
-    from oauth_state import cleanup_and_store, oauth_sessions
+    """Return a signed OAuth flow state approved by ``_BROWSER``."""
+    from oauth import SESSION_TTL_SECONDS, _browser_hash, _sign_flow
 
-    flow_key = "testflowkey1234567890abcdefghij"
-    cleanup_and_store(
-        oauth_sessions,
-        flow_key,
+    return _sign_flow(
         {
             "client_id": "test-client",
             "redirect_uri": "https://claude.ai/callback",
@@ -205,10 +203,10 @@ def seeded_session() -> str:
             "code_challenge": "challenge",
             "code_challenge_method": "S256",
             "scope": "mcp",
-            "approved_by": _BROWSER,
-        },
+            "exp": int(datetime.now(UTC).timestamp()) + SESSION_TTL_SECONDS,
+            "approved_by": _browser_hash(_BROWSER),
+        }
     )
-    return flow_key
 
 
 @pytest.mark.asyncio
@@ -698,6 +696,10 @@ def _browser(app: object) -> httpx.AsyncClient:
     )
 
 
+def _google_state(approved: httpx.Response) -> str:
+    return httpx.URL(approved.headers["location"]).params["state"]
+
+
 async def _consent_form(browser: httpx.AsyncClient) -> tuple[httpx.Response, dict[str, str]]:
     """Start a flow and open its consent page, returning the page and its form fields."""
     started = await browser.get(
@@ -733,7 +735,7 @@ async def test_approval_goes_to_google_and_returns_a_code(app: object, configure
             patch("oauth.exchange_google_code", new=AsyncMock(return_value=user)),
             patch("oauth._db.upsert_user", return_value={"id": "db-uuid"}),
         ):
-            returned = await browser.get(f"/oauth/callback?code=gc&state={form['flow_key']}")
+            returned = await browser.get(f"/oauth/callback?code=gc&state={_google_state(approved)}")
     assert approved.headers["location"].startswith("https://accounts.google.com/")
     assert returned.headers["location"].startswith("https://client.example/cb?x=1&code=")
     assert returned.headers["location"].endswith("&state=st")
@@ -754,8 +756,13 @@ async def test_approval_needs_the_page_it_was_shown_on(app: object, configured) 
         wrong = await browser.post("/oauth/authorize/approve", data={**form, "csrf": "guess"})
         browser.cookies.clear()
         other = await browser.post("/oauth/authorize/approve", data=form)
+        neither = await browser.post(
+            "/oauth/authorize/approve",
+            data={"flow_key": form["flow_key"], "decision": "approve"},
+        )
     assert wrong.status_code == 400
     assert other.status_code == 400
+    assert neither.status_code == 400
 
 
 @pytest.mark.parametrize("approved", [False, True])
@@ -765,11 +772,12 @@ async def test_another_browser_cannot_finish_the_flow_at_google(
     """Whoever starts a flow can send its Google URL to the author, skipping consent."""
     async with _browser(app) as attacker:
         _, form = await _consent_form(attacker)
+        state = form["flow_key"]
         if approved:
-            await attacker.post("/oauth/authorize/approve", data=form)
+            state = _google_state(await attacker.post("/oauth/authorize/approve", data=form))
     with patch("oauth.exchange_google_code", new=AsyncMock()) as exchange:
         async with _browser(app) as victim:
-            resp = await victim.get(f"/oauth/callback?code=gc&state={form['flow_key']}")
+            resp = await victim.get(f"/oauth/callback?code=gc&state={state}")
     assert resp.status_code == 400
     exchange.assert_not_called()
 
@@ -789,4 +797,174 @@ async def test_token_endpoint_requires_client_id(
                 "code_verifier": verifier,
             },
         )
+    assert resp.status_code == 400
+
+
+async def test_other_peoples_flows_do_not_stop_a_sign_in(
+    app: object, configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oauth_state.MAX_ENTRIES_PER_DICT", 1)
+    from oauth_state import auth_codes
+
+    auth_codes.clear()
+    user = {"id": "uid123", "email": "allowed@example.com"}
+    async with _browser(app) as author, _browser(app) as stranger:
+        _, form = await _consent_form(author)
+        for _ in range(3):
+            _, other = await _consent_form(stranger)
+            await stranger.post("/oauth/authorize/approve", data=other)
+        approved = await author.post("/oauth/authorize/approve", data=form)
+        with (
+            patch("oauth.exchange_google_code", new=AsyncMock(return_value=user)),
+            patch("oauth._db.upsert_user", return_value={"id": "db-uuid"}),
+        ):
+            returned = await author.get(f"/oauth/callback?code=gc&state={_google_state(approved)}")
+    assert returned.headers["location"].startswith("https://client.example/cb?x=1&code=")
+
+
+async def test_authorize_refuses_an_oversized_request(app: object, configured) -> None:
+    async with _browser(app) as client:
+        resp = await client.get(
+            "/oauth/authorize",
+            params={
+                **_AUTHORIZE_PARAMS,
+                "redirect_uri": "https://client.example/cb?x=1",
+                "state": "s" * 8000,
+            },
+        )
+    assert resp.status_code == 400
+
+
+@pytest.mark.parametrize("path", ["/oauth/register", "/oauth/authorize/approve", "/oauth/token"])
+@pytest.mark.parametrize("chunked", [False, True])
+async def test_oversized_bodies_are_refused(
+    app: object, configured, path: str, chunked: bool
+) -> None:
+    data = b"a=" + b"x" * (16 * 1024)
+
+    async def parts():
+        yield data[:9000]
+        yield data[9000:]
+
+    async with _browser(app) as client:
+        resp = await client.post(
+            path,
+            content=parts() if chunked else data,
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+    assert resp.status_code == 413
+
+
+async def test_deep_json_returns_400(app: object, configured) -> None:
+    async with _browser(app) as client:
+        resp = await client.post("/oauth/register", content=b"[" * 16000)
+    assert resp.status_code == 400
+
+
+def test_flow_token_and_access_token_are_not_interchangeable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("oauth.settings.secret_key", "s3cr3t")
+    monkeypatch.setattr("oauth.settings.allowed_email", "a@b.c")
+    from starlette.exceptions import HTTPException
+
+    from auth import resolve_user_id_from_jwt
+    from oauth import SESSION_TTL_SECONDS, _pending_flow, _sign_flow, create_jwt
+
+    flow_token = _sign_flow(
+        {
+            "sub": "x",
+            "email": "a@b.c",
+            "redirect_uri": "https://h/cb",
+            "exp": int(datetime.now(UTC).timestamp()) + SESSION_TTL_SECONDS,
+        }
+    )
+    assert resolve_user_id_from_jwt(flow_token) is None
+    with pytest.raises(jwt.InvalidSignatureError):
+        jwt.decode(flow_token, "s3cr3t", algorithms=["HS256"])
+    with pytest.raises(HTTPException):
+        _pending_flow(create_jwt("x", "a@b.c"))
+
+
+async def test_forged_or_exp_less_flow_token_is_refused(app: object, configured) -> None:
+    from oauth import _FLOW_KEY, SESSION_TTL_SECONDS, _browser_hash
+
+    base_claims = {
+        "client_id": "test-client",
+        "redirect_uri": "https://client.example/cb?x=1",
+        "client_state": "st",
+        "code_challenge": "challenge",
+        "code_challenge_method": "S256",
+        "scope": "mcp",
+        "approved_by": _browser_hash(_BROWSER),
+    }
+    with_exp = {
+        **base_claims,
+        "exp": int(datetime.now(UTC).timestamp()) + SESSION_TTL_SECONDS,
+    }
+    tokens = (
+        jwt.encode(with_exp, "wrong-key", algorithm="HS256"),
+        jwt.encode(with_exp, "s3cr3t", algorithm="HS256"),
+        jwt.encode(base_claims, _FLOW_KEY, algorithm="HS256"),
+    )
+    with patch("oauth.exchange_google_code", new=AsyncMock()) as exchange:
+        async with _browser(app) as browser:
+            browser.cookies.set("lachesis_oauth_flow", _BROWSER)
+            for token in tokens:
+                consent = await browser.get("/oauth/consent", params={"flow_key": token})
+                approve = await browser.post(
+                    "/oauth/authorize/approve",
+                    data={"flow_key": token, "csrf": _BROWSER, "decision": "approve"},
+                )
+                callback = await browser.get(f"/oauth/callback?code=gc&state={token}")
+                assert consent.status_code == 400
+                assert approve.status_code == 400
+                assert callback.status_code == 400
+    exchange.assert_not_called()
+
+
+async def test_expired_flow_is_refused_and_approval_does_not_extend_it(
+    app: object, configured
+) -> None:
+    from oauth import SESSION_TTL_SECONDS, _browser_hash, _sign_flow
+
+    now = int(datetime.now(UTC).timestamp())
+    with patch("oauth.exchange_google_code", new=AsyncMock()) as exchange:
+        async with _browser(app) as browser:
+            _, form = await _consent_form(browser)
+            flow = jwt.decode(form["flow_key"], options={"verify_signature": False})
+            assert now < flow["exp"] <= now + SESSION_TTL_SECONDS + 5
+
+            approved = await browser.post(
+                "/oauth/authorize/approve",
+                data={**form, "flow_key": _sign_flow({**flow, "exp": now + 30})},
+            )
+            assert approved.status_code == 302
+            assert (
+                jwt.decode(_google_state(approved), options={"verify_signature": False})["exp"]
+                == now + 30
+            )
+
+            expired = _sign_flow(
+                {**flow, "exp": now - 1, "approved_by": _browser_hash(form["csrf"])}
+            )
+            assert (
+                await browser.get("/oauth/consent", params={"flow_key": expired})
+            ).status_code == 400
+            assert (
+                await browser.post("/oauth/authorize/approve", data={**form, "flow_key": expired})
+            ).status_code == 400
+            assert (
+                await browser.get(f"/oauth/callback?code=gc&state={expired}")
+            ).status_code == 400
+    exchange.assert_not_called()
+
+
+async def test_pending_flow_refuses_disallowed_redirect_host(
+    app: object, configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with _browser(app) as browser:
+        _, form = await _consent_form(browser)
+        monkeypatch.setattr("oauth.settings.oauth_allowed_redirect_hosts", "other.example")
+        resp = await browser.post("/oauth/authorize/approve", data=form)
     assert resp.status_code == 400
