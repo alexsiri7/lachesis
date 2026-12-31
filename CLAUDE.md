@@ -31,6 +31,7 @@ mcp/               FastMCP app (mirrors kindred/mcp/)
   oauth.py         OAuth 2.1 endpoints (Google variant)
   oauth_state.py   In-memory store for authorization codes (pending flows travel signed)
   settings.py      Pydantic-settings config
+  check_settings.py  Run first by the Dockerfile: refuses to start with a SECRET_KEY under 32 bytes
   github.py        GitHub API client (PAT-authenticated)
   db.py            SQLAlchemy persistence layer (user identity, repo registry)
   web.py           Web view routes, sign-in and Jinja2 setup: the dashboard (/web/), a card per area in AREAS (/web/cards/<area>, fetched by the dashboard once open), a page per area (/web/<area>) and per project (/web/projects/<owner>/<name>)
@@ -92,7 +93,7 @@ docs/
 See `.env.example`. Key ones:
 - `GITHUB_PAT` — server-side GitHub token with `repo` scope, plus `delete_repo` so a failed `create_project` can delete the repository it created; a fine-grained token also needs Checks (read), without which a private repository's scenario results cannot be read, and Administration (read and write), without which a repository's settings, branch protection and rulesets cannot be configured for unattended merges
 - `ALLOWED_EMAIL` — the single authorized Google account email
-- `SECRET_KEY` — JWT signing key
+- `SECRET_KEY` — JWT signing key, at least 32 bytes (`openssl rand -hex 32`); the production image refuses to start with a shorter one
 - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` — Google OAuth app credentials (**both required**; register `{MCP_BASE_URL}/oauth/callback` as an authorized redirect URI in the Google OAuth Console)
 - `MCP_BASE_URL` — public URL, e.g. `https://lachesis.interstellarai.net`
 - `DATABASE_URL` — Postgres connection string (e.g. `postgresql://postgres:[password]@db.<ref>.supabase.co:5432/postgres`); store in Railway secrets only
