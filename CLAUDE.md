@@ -80,6 +80,7 @@ tests/acceptance/   One acceptance test per spec scenario (see "Acceptance tests
   coverage.yml     `enforce:` turns scenario-coverage gaps from a report into a failure
 plugins/plan-usage/ Claude Code plugin for budgeted accounts: usage tool, status line, budget guard, plan-usage.json for fuel reporting (this repo is its marketplace: .claude-plugin/marketplace.json)
 ci/                Delivery checks run by .github/workflows/delivery.yml and ci.yml, with their unit tests
+  openspec/        Pins the OpenSpec CLI the spec check runs; Dependabot updates it
 migrations/
   001_lachesis_tables.sql   DDL for lachesis_users and lachesis_repos
 docs/
