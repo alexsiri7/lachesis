@@ -33,9 +33,9 @@ def lachesis(_app: RunningApp) -> Lachesis:
         _app.token,
         _app.github,
         _app.ntfy,
-        _app.restart,
         _app.google,
         _app.database,
+        _app.restart,
     )
 
 

@@ -57,6 +57,16 @@ def test_measurement_saved() -> None:
     assert saved["recordedAt"] == "2026-10-08T08:00:00.000Z"
     assert saved["rateLimits"] == windows
 
+    failed = run_plan_usage(
+        now=NOW,
+        rate_limits=[SEVEN_DAY_WINDOW],
+        calls=["Bash"],
+        fail_write=True,
+    )
+    assert failed["status"] == ["7d 38%/67% ↺2d 7h"]
+    assert failed["written"] == {}
+    assert failed["calls"] == [{"result": "ran"}]
+
 
 @scenario("plan-usage", "Cap reached")
 def test_cap_reached() -> None:
@@ -64,14 +74,37 @@ def test_cap_reached() -> None:
         now=NOW,
         rate_limits=[FIVE_HOUR_WINDOW, SEVEN_DAY_WINDOW],
         files=_guard_file(mode="wrap-up"),
-        calls=["Bash"],
+        calls=["Bash", "mcp__lachesis__add_note"],
     )
 
-    [call] = out["calls"]
-    assert call["result"] == "ran"
-    context = "\n".join(call["context"])
+    ordinary, note = out["calls"]
+    assert ordinary["result"] == "ran"
+    context = "\n".join(ordinary["context"])
     assert "Finish the change in hand" in context
     assert "Do not start new work" in context
+    assert note == {"result": "ran"}
+
+    weekly = run_plan_usage(
+        now=NOW,
+        rate_limits=[
+            {**FIVE_HOUR_WINDOW, "percentUsed": 10},
+            {**SEVEN_DAY_WINDOW, "percentUsed": 65},
+        ],
+        files=_guard_file(mode="wrap-up"),
+        calls=["Bash"],
+    )
+    assert "7-day window" in "\n".join(weekly["calls"][0]["context"])
+
+    below = run_plan_usage(
+        now=NOW,
+        rate_limits=[
+            {**FIVE_HOUR_WINDOW, "percentUsed": 59},
+            {**SEVEN_DAY_WINDOW, "percentUsed": 64},
+        ],
+        files=_guard_file(mode="wrap-up"),
+        calls=["Bash"],
+    )
+    assert below["calls"] == [{"result": "ran"}]
 
 
 @scenario("plan-usage", "Cap reached in stop mode")
@@ -80,13 +113,22 @@ def test_cap_reached_in_stop_mode() -> None:
         now=NOW,
         rate_limits=[FIVE_HOUR_WINDOW, SEVEN_DAY_WINDOW],
         files=_guard_file(mode="stop"),
-        calls=["Bash", "mcp__plan-usage__usage", "mcp__lachesis__add_note"],
+        calls=[
+            "Bash",
+            "mcp__lachesis__list_notes",
+            "mcp__plan-usage__usage",
+            "mcp__lachesis__add_note",
+            "mcp__lachesis__report_usage",
+            "mcp__lachesis__report_fuel",
+            "mcp__lachesis__read_fuel",
+        ],
     )
 
-    ordinary, usage, note = out["calls"]
+    ordinary, other_lachesis, usage, *exempt = out["calls"]
     assert "deny" in ordinary
+    assert "deny" in other_lachesis
     assert "deny" not in usage and "60% used" in usage["result"]
-    assert note == {"result": "ran"}
+    assert exempt == [{"result": "ran"}] * 4
 
 
 @scenario("plan-usage", "Guard off")

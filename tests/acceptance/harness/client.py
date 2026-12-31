@@ -17,6 +17,7 @@ from mcp.types import TextContent
 from harness.github import FakeGitHub
 from harness.google import FakeGoogle
 from harness.ntfy import FakeNtfy
+from harness.server import Database
 
 
 @dataclass(frozen=True)
@@ -35,9 +36,9 @@ class Lachesis:
         token: str,
         github: FakeGitHub,
         ntfy: FakeNtfy,
+        google: FakeGoogle,
+        database: Database,
         restart: Callable[[], None] | None = None,
-        google: FakeGoogle | None = None,
-        database: Any = None,
     ) -> None:
         self.base_url = base_url
         self.github = github

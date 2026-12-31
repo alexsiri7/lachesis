@@ -7,6 +7,7 @@ read that brings those facts in.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import UTC, datetime
 from typing import Any
@@ -319,8 +320,15 @@ async def test_notifications_configured_after_a_landing(lachesis: Lachesis) -> N
     await _list(lachesis)
     assert _sent(lachesis) == []
 
-    _issues(lachesis, merged_before, _merged(12))
+    await asyncio.sleep(0.05)
+    merged_between = _merged(12)
+    await asyncio.sleep(0.05)
+    reconfigured = await lachesis.call_tool("set_ntfy_config", {"topic": "lachesis-updated"})
+    assert not reconfigured.is_error, reconfigured.text
+
+    _issues(lachesis, merged_before, merged_between)
     await _list(lachesis)
 
     [notification] = _sent(lachesis)
     assert "Widget exports" in notification.title
+    assert notification.topic == "lachesis-updated"

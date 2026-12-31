@@ -2,70 +2,14 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
 import html
 import re
 from datetime import timedelta
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
 from harness import Lachesis, issuing_as_of, scenario
-
-REDIRECT_URI = "http://localhost:9/cb"
-VERIFIER = "v" * 50
-CHALLENGE = (
-    base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).rstrip(b"=").decode()
-)
-
-
-def _query(url: str) -> dict[str, str]:
-    return {key: values[0] for key, values in parse_qs(urlsplit(url).query).items()}
-
-
-async def _sign_in_oauth_client(lachesis: Lachesis) -> str:
-    """Complete an OAuth client sign-in and return its initial refresh token."""
-    async with httpx.AsyncClient(
-        base_url=lachesis.base_url, timeout=30, follow_redirects=False
-    ) as browser:
-        client = (
-            await browser.post(
-                "/oauth/register",
-                json={"client_name": "Session Client", "redirect_uris": [REDIRECT_URI]},
-            )
-        ).json()
-        authorize = await browser.get(
-            "/oauth/authorize",
-            params={
-                "client_id": client["client_id"],
-                "redirect_uri": REDIRECT_URI,
-                "code_challenge": CHALLENGE,
-                "code_challenge_method": "S256",
-                "state": "s",
-                "response_type": "code",
-            },
-        )
-        consent = await browser.get(authorize.headers["location"])
-        fields = dict(re.findall(r'name="(flow_key|csrf)" value="([^"]+)"', consent.text))
-        approved = await browser.post(
-            "/oauth/authorize/approve", data={**fields, "decision": "approve"}
-        )
-        state = _query(approved.headers["location"])["state"]
-        callback = await browser.get("/oauth/callback", params={"code": "g", "state": state})
-        code = _query(callback.headers["location"])["code"]
-        token = await browser.post(
-            "/oauth/token",
-            data={
-                "grant_type": "authorization_code",
-                "code": code,
-                "redirect_uri": REDIRECT_URI,
-                "client_id": client["client_id"],
-                "code_verifier": VERIFIER,
-            },
-        )
-        assert token.status_code == 200, token.text
-        return token.json()["refresh_token"]
+from harness.signin import query_params, sign_in_oauth_client
 
 
 async def _refresh(lachesis: Lachesis, refresh_token: str) -> httpx.Response:
@@ -80,7 +24,7 @@ async def _web_sign_in(browser: httpx.AsyncClient) -> None:
     login = await browser.get("/web/login")
     match = re.search(r'href="(https://accounts\.google\.com[^"]+)"', login.text)
     assert match is not None, login.text
-    state = _query(html.unescape(match.group(1)))["state"]
+    state = query_params(html.unescape(match.group(1)))["state"]
     callback = await browser.get("/web/callback", params={"code": "g", "state": state})
     assert callback.status_code == 302, callback.text
 
@@ -99,7 +43,7 @@ async def test_deploy_overnight(lachesis: Lachesis) -> None:
 
 @scenario("access", "Retry straight after a refresh")
 async def test_retry_straight_after_a_refresh(lachesis: Lachesis) -> None:
-    first = await _sign_in_oauth_client(lachesis)
+    first = await sign_in_oauth_client(lachesis)
     rotated = await _refresh(lachesis, first)
     assert rotated.status_code == 200, rotated.text
     second = rotated.json()["refresh_token"]
@@ -113,8 +57,7 @@ async def test_retry_straight_after_a_refresh(lachesis: Lachesis) -> None:
 
 @scenario("access", "Replaced token reused later")
 async def test_replaced_token_reused_later(lachesis: Lachesis) -> None:
-    assert lachesis.database is not None
-    first = await _sign_in_oauth_client(lachesis)
+    first = await sign_in_oauth_client(lachesis)
     rotated = await _refresh(lachesis, first)
     assert rotated.status_code == 200, rotated.text
     second = rotated.json()["refresh_token"]

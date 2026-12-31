@@ -31,6 +31,9 @@ const $ = {
       return scenario.files[path]
     },
     write: async (path, text) => {
+      if (scenario.failWrite) {
+        throw new Error(`cannot write: ${path}`)
+      }
       out.written[path] = text
     },
   },
@@ -70,10 +73,8 @@ async function fire(name, event, fallback) {
 
 await fire('session.start', {}, () => ({}))
 await fire('session.measure', { rateLimits: scenario.usage.rateLimits }, () => ({}))
-for (const call of scenario.calls ?? []) {
-  const tool = typeof call === 'string' ? call : call.tool
-  const input = typeof call === 'string' ? {} : (call.input ?? {})
-  out.calls.push(await fire('tool.call', { tool, input }, () => ({ result: 'ran' })))
+for (const tool of scenario.calls ?? []) {
+  out.calls.push(await fire('tool.call', { tool, input: {} }, () => ({ result: 'ran' })))
 }
 
 console.log(JSON.stringify(out))

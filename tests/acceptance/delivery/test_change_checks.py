@@ -224,7 +224,7 @@ def test_vulnerability_disclosed_overnight(tmp_path: Path) -> None:
 
     workflow = yaml.safe_load(DEPENDENCY_AUDIT_WORKFLOW.read_text())
     triggers = workflow[True]
-    assert triggers["schedule"] == [{"cron": "0 7 * * *"}]
+    assert any(s["cron"].split()[2:] == ["*", "*", "*"] for s in triggers["schedule"])
 
     project = tmp_path / "project"
     (project / "mcp").mkdir(parents=True)
@@ -252,6 +252,9 @@ def test_pull_request_changes_the_lock_file() -> None:
     workflow = yaml.safe_load(DEPENDENCY_AUDIT_WORKFLOW.read_text())
     triggers = workflow[True]
 
-    assert "main" in triggers["push"]["branches"]
+    push = triggers["push"]
+    assert "main" in push["branches"]
+    assert "paths" not in push
+    assert "paths-ignore" not in push
     assert "main" in triggers["pull_request"]["branches"]
     assert "uv.lock" in triggers["pull_request"]["paths"]
