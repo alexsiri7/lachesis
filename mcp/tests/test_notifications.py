@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+import socket
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from pytest_httpx import HTTPXMock
 
 from auth import current_db_user_id
 from tools.notifications import send_test_notification, set_ntfy_config
@@ -122,3 +124,109 @@ async def test_send_test_notification_bypasses_the_dedupe_record(set_user_id: st
 async def test_send_test_notification_raises_when_no_user(clear_user_id: None) -> None:
     with pytest.raises(RuntimeError, match="No DB user ID in request context"):
         await send_test_notification()
+
+
+@pytest.mark.parametrize(
+    "bad_server",
+    [
+        "",
+        "http://ntfy.sh",
+        "http://127.0.0.1:8080",
+        "ftp://ntfy.sh",
+        "//ntfy.sh",
+        "https://user:pass@ntfy.sh",
+        "https://ntfy.sh@127.0.0.1",
+        "https://ntfy.sh?x=1",
+        "https://ntfy.sh#frag",
+        "https://ntfy.sh\\@127.0.0.1",
+        "https://ntfy.sh:",
+        "https://ntfy.sh/../../secret",
+        "https://localhost",
+        "https://127.0.0.1",
+        "https://[::1]",
+        "https://10.0.0.1",
+        "https://172.16.0.1",
+        "https://192.168.1.1",
+        "https://169.254.169.254",
+        "https://100.64.0.1",
+        "https://[fe80::1]",
+        "https://[::ffff:127.0.0.1]",
+        "https://127.1",
+        "https://0x7f000001",
+    ],
+)
+async def test_set_ntfy_config_refuses_unsafe_server(bad_server: str, set_user_id: str) -> None:
+    with patch("tools.notifications.db.set_ntfy_config") as mock:
+        with pytest.raises(ValueError):
+            await set_ntfy_config("lachesis", server=bad_server)
+
+    mock.assert_not_called()
+
+
+async def test_set_ntfy_config_refuses_unsafe_server_even_when_clearing_topic(
+    set_user_id: str,
+) -> None:
+    with patch("tools.notifications.db.set_ntfy_config") as mock:
+        with pytest.raises(ValueError):
+            await set_ntfy_config("", server="http://127.0.0.1")
+
+    mock.assert_not_called()
+
+
+async def test_set_ntfy_config_refuses_host_resolving_to_private_ip(
+    set_user_id: str,
+) -> None:
+    infos = [
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("10.0.0.1", 443)),
+    ]
+    with (
+        patch("notify._getaddrinfo", new=AsyncMock(return_value=infos)),
+        patch("tools.notifications.db.set_ntfy_config") as mock,
+    ):
+        with pytest.raises(ValueError, match="non-public"):
+            await set_ntfy_config("lachesis", server="https://internal.example")
+
+    mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad_topic",
+    [
+        "foo/bar",
+        "../admin",
+        "topic?a=1",
+        "topic#frag",
+        "a b",
+        "topic.name",
+        "é",
+        "a" * 65,
+    ],
+)
+async def test_set_ntfy_config_refuses_invalid_topic(bad_topic: str, set_user_id: str) -> None:
+    with patch("tools.notifications.db.set_ntfy_config") as mock:
+        with pytest.raises(ValueError, match="topic"):
+            await set_ntfy_config(bad_topic)
+
+    mock.assert_not_called()
+
+
+async def test_set_ntfy_config_accepts_max_length_valid_topic(set_user_id: str) -> None:
+    topic = "A1_-" * 16
+    stored = {"server": "https://ntfy.sh", "topic": topic, "token": ""}
+    with patch("tools.notifications.db.set_ntfy_config", return_value=stored) as mock:
+        result = await set_ntfy_config(topic)
+
+    mock.assert_called_once_with("test-uid", "https://ntfy.sh", topic, "")
+    assert result["topic"] == topic
+
+
+async def test_send_test_notification_refuses_preexisting_unsafe_config(
+    set_user_id: str, httpx_mock: HTTPXMock
+) -> None:
+    config = {"server": "http://169.254.169.254", "topic": "latest/meta-data", "token": ""}
+    with patch("tools.notifications.db.get_ntfy_config", return_value=config):
+        result = await send_test_notification()
+
+    assert result["sent"] is False
+    assert "delivery failed" in result["reason"]
+    assert httpx_mock.get_requests() == []

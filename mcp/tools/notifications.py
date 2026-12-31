@@ -31,7 +31,8 @@ async def set_ntfy_config(
 ) -> dict[str, Any]:
     """Set the account's ntfy configuration. An empty topic clears it."""
     user_id = _require_user_id()
-    config = db.set_ntfy_config(user_id, server.strip(), topic.strip(), token.strip())
+    clean_server, clean_topic = await notify.validate_config(server, topic)
+    config = db.set_ntfy_config(user_id, clean_server, clean_topic, token.strip())
     return _public_config(config)
 
 

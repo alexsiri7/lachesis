@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
-from unittest.mock import patch
+import socket
+from unittest.mock import AsyncMock, patch
 
+import httpcore
 import httpx
 import pytest
 from pytest_httpx import HTTPXMock
@@ -267,3 +269,192 @@ async def test_notify_requirement_claims_before_delivering(
 
     assert delivered is False
     claim.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# destination and topic validation (SEC-012)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_server",
+    [
+        "http://ntfy.example",
+        "http://127.0.0.1:8080",
+        "ftp://ntfy.example",
+        "file:///etc/passwd",
+        "//ntfy.example",
+        "ntfy.example",
+        "https://user:pass@ntfy.example",
+        "https://ntfy.example@127.0.0.1",
+        "https://ntfy.example?q=1",
+        "https://ntfy.example#frag",
+        "https://ntfy.example\\@127.0.0.1",
+        "https://ntfy.example:",
+        "https://ntfy.example/../../admin",
+        "https://ntfy.example/a;b",
+        "https://ntfy.example/\nHost:evil",
+        "https://localhost",
+        "https://sub.localhost",
+        "https://localhost.",
+        "https://127.0.0.1",
+        "https://127.255.255.254",
+        "https://10.0.0.1",
+        "https://172.16.0.1",
+        "https://192.168.1.1",
+        "https://169.254.169.254",
+        "https://100.64.0.1",
+        "https://0.0.0.0",
+        "https://224.0.0.1",
+        "https://[::1]",
+        "https://[::]",
+        "https://[fe80::1]",
+        "https://[fe80::1%25eth0]",
+        "https://[fc00::1]",
+        "https://[fd12:3456::1]",
+        "https://[fec0::1]",
+        "https://[::ffff:127.0.0.1]",
+        "https://[::ffff:169.254.169.254]",
+        "https://[::ffff:10.0.0.1]",
+        "https://127.1",
+        "https://0x7f000001",
+        "https://2130706433",
+    ],
+)
+async def test_send_refuses_unsafe_stored_server(
+    bad_server: str, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Pre-existing or invalid stored server URLs must never produce an outbound request."""
+    config = {"server": bad_server, "topic": "lachesis", "token": "tk_secret"}
+    with patch("notify.db.get_ntfy_config", return_value=config):
+        with caplog.at_level(logging.WARNING, logger="notify"):
+            delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert httpx_mock.get_requests() == []
+    assert "refusing unsafe destination" in caplog.text
+    assert "tk_secret" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "bad_topic",
+    [
+        "foo/bar",
+        "../admin",
+        "topic?x=1",
+        "topic#frag",
+        "has space",
+        "non_ascii_é",
+        "a" * 65,
+    ],
+)
+async def test_send_refuses_invalid_stored_topic(
+    bad_topic: str, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = {"server": "https://ntfy.example", "topic": bad_topic, "token": ""}
+    with patch("notify.db.get_ntfy_config", return_value=config):
+        with caplog.at_level(logging.WARNING, logger="notify"):
+            delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert httpx_mock.get_requests() == []
+    assert "refusing unsafe destination" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "resolved_ips",
+    [
+        ["127.0.0.1"],
+        ["10.0.0.5"],
+        ["169.254.169.254"],
+        ["100.64.0.1"],
+        ["::1"],
+        ["fe80::1"],
+        ["::ffff:127.0.0.1"],
+        ["93.184.216.34", "127.0.0.1"],
+    ],
+)
+async def test_send_refuses_host_resolving_to_non_public_ip(
+    resolved_ips: list[str], httpx_mock: HTTPXMock
+) -> None:
+    """Any non-public IP in the DNS answer rejects the whole destination."""
+    infos = [
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, 443))
+        for ip in resolved_ips
+    ]
+    config = {"server": "https://rebind.example", "topic": "lachesis", "token": ""}
+    with (
+        patch("notify.db.get_ntfy_config", return_value=config),
+        patch("notify._getaddrinfo", new=AsyncMock(return_value=infos)),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert httpx_mock.get_requests() == []
+
+
+async def test_send_refuses_unresolvable_host(httpx_mock: HTTPXMock) -> None:
+    config = {"server": "https://missing.example", "topic": "lachesis", "token": ""}
+    with (
+        patch("notify.db.get_ntfy_config", return_value=config),
+        patch("notify._getaddrinfo", new=AsyncMock(side_effect=socket.gaierror("NXDOMAIN"))),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize(
+    "public_server,expected_url",
+    [
+        ("https://1.1.1.1", "https://1.1.1.1/lachesis"),
+        ("https://[2606:4700:4700::1111]:8443", "https://[2606:4700:4700::1111]:8443/lachesis"),
+    ],
+)
+async def test_send_allows_public_ip_literals(
+    public_server: str, expected_url: str, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response()
+    config = {"server": public_server, "topic": "lachesis", "token": ""}
+    with patch("notify.db.get_ntfy_config", return_value=config):
+        delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is True
+    assert str(httpx_mock.get_requests()[0].url) == expected_url
+
+
+async def test_send_does_not_follow_redirects(configured: object, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(status_code=302, headers={"Location": "http://127.0.0.1/secret"})
+    delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert len(httpx_mock.get_requests()) == 1
+
+
+async def test_send_ignores_proxy_environment(
+    configured: object, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
+    httpx_mock.add_response()
+    delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is True
+
+
+async def test_pinned_ip_backend_connects_to_validated_ip_only() -> None:
+    backend = notify._PinnedIPBackend("ntfy.example", ["93.184.216.34", "93.184.216.35"])
+    inner = AsyncMock()
+    inner.connect_tcp = AsyncMock(side_effect=[httpcore.ConnectError("first down"), "stream-ok"])
+    backend._inner = inner
+
+    stream = await backend.connect_tcp("NTFY.EXAMPLE", 443, timeout=5.0)
+    assert stream == "stream-ok"
+    assert inner.connect_tcp.call_args_list[0].args == ("93.184.216.34", 443)
+    assert inner.connect_tcp.call_args_list[1].args == ("93.184.216.35", 443)
+
+    with pytest.raises(httpcore.ConnectError, match="unexpected destination host"):
+        await backend.connect_tcp("127.0.0.1", 443)
+
+    with pytest.raises(httpcore.ConnectError, match="unix sockets"):
+        await backend.connect_unix_socket("/var/run/docker.sock")
