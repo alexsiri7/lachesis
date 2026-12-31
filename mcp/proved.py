@@ -6,11 +6,15 @@ built into ``bin/rules``.  It stays running as a worker that answers one line pe
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import select
 import subprocess
 import threading
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 PROGRAM = Path(__file__).resolve().parent / "bin" / "rules"
 _ANSWER_TIMEOUT_SECONDS = 5.0
@@ -52,8 +56,17 @@ def works() -> bool:
     on one without."""
     try:
         return is_done([found(closed=True, by_commit=True, merged=False)])
-    except ProvedRulesError:
+    except ProvedRulesError as exc:
+        logger.warning("proved rules unavailable: %s", exc)
         return False
+
+
+def _verify_program() -> None:
+    """Raise unless ``PROGRAM`` has the digest its sibling ``.sha256`` file records."""
+    recorded = PROGRAM.with_name(f"{PROGRAM.name}.sha256").read_bytes().split()[:1]
+    actual = hashlib.sha256(PROGRAM.read_bytes()).hexdigest().encode()
+    if recorded != [actual]:
+        raise ProvedRulesError(f"proved rules checksum mismatch for {PROGRAM}")
 
 
 def _ask(request: str) -> str:
@@ -64,6 +77,7 @@ def _ask(request: str) -> str:
         for _ in range(2):
             try:
                 if _worker is None:
+                    _verify_program()
                     _worker = subprocess.Popen(
                         [PROGRAM], stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0
                     )
