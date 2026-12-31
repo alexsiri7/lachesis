@@ -25,7 +25,7 @@ from auth import (
     resolve_user_id_from_jwt,
     session_id_of,
 )
-from oauth import create_jwt, exchange_google_code, google_authorize_url
+from oauth import JWT_EXPIRY_SECONDS, create_jwt, exchange_google_code, google_authorize_url
 from settings import settings
 from tools.repos import normalize_repo
 
@@ -73,7 +73,7 @@ def _short(number: int) -> str:
 _jinja_env.filters.update(ago=_ago, until=_until, short=_short)
 
 _COOKIE_NAME = "lachesis_web_session"
-_COOKIE_MAX_AGE = 60 * 60 * 24 * 7  # 7 days, matches JWT expiry
+_COOKIE_MAX_AGE = JWT_EXPIRY_SECONDS
 _OAUTH_STATE_COOKIE = "lachesis_oauth_state"
 
 
@@ -375,13 +375,21 @@ async def web_login(request: Request) -> Response:
     if status == "ok":
         return RedirectResponse(url="/web/", status_code=302)
 
-    expired = request.query_params.get("reason") == "expired"
+    reason = request.query_params.get("reason")
+    expired = reason == "expired"
+    sign_out_everywhere_failed = reason == "sign-out-everywhere"
     state = secrets.token_urlsafe(16)
     base = settings.mcp_base_url.rstrip("/")
     redirect_uri = f"{base}/web/callback"
     login_url = google_authorize_url(redirect_uri, state, offline=False)
 
-    response = _render("login.html", user_email=None, login_url=login_url, expired=expired)
+    response = _render(
+        "login.html",
+        user_email=None,
+        login_url=login_url,
+        expired=expired,
+        sign_out_everywhere_failed=sign_out_everywhere_failed,
+    )
     # Store state in short-lived cookie (10 min) to verify in callback
     response.set_cookie(
         _OAUTH_STATE_COOKIE,
@@ -469,11 +477,15 @@ async def web_callback(request: Request) -> Response:
 async def web_logout(request: Request) -> Response:
     """GET /web/logout -- revoke web session(s) and clear session cookie."""
     _, user = _get_web_user_status(request)
+    everywhere = "everywhere" in request.query_params
     if user:
-        if "everywhere" in request.query_params:
+        if everywhere:
             db.delete_web_sessions(user["sub"])
         elif user["sid"]:
             db.delete_web_sessions(user["sub"], user["sid"])
-    response = RedirectResponse(url="/web/login", status_code=302)
+        location = "/web/login"
+    else:
+        location = "/web/login?reason=sign-out-everywhere" if everywhere else "/web/login"
+    response = RedirectResponse(url=location, status_code=302)
     response.delete_cookie(_COOKIE_NAME)
     return response

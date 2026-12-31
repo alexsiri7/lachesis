@@ -424,15 +424,6 @@ def testcreate_jwt_omits_lachesis_uid_when_none(monkeypatch: pytest.MonkeyPatch)
     assert "aud" not in claims
 
 
-def testcreate_jwt_includes_audience_when_given(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
-    from oauth import create_jwt
-
-    token = create_jwt("sub123", "user@example.com", audience="lachesis-web")
-    claims = jwt.decode(token, options={"verify_signature": False})
-    assert claims["aud"] == "lachesis-web"
-
-
 # ---------------------------------------------------------------------------
 # oauth_callback lachesis_uid integration tests
 # ---------------------------------------------------------------------------

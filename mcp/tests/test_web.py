@@ -721,6 +721,67 @@ async def test_web_logout_deletes_nothing_without_live_sid(
     mock_delete.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "token",
+    [
+        _make_jwt(_TEST_EMAIL, exp_delta_seconds=-1, sid="expired-sid", audience=WEB_AUDIENCE),
+        _make_jwt(_TEST_EMAIL, sid="gone-sid", audience=WEB_AUDIENCE),
+        "not.a.jwt",
+        None,
+    ],
+)
+async def test_web_logout_everywhere_without_live_session_warns_and_deletes_nothing(
+    app: object,
+    monkeypatch: pytest.MonkeyPatch,
+    token: str | None,
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+
+    with (
+        patch("web.db.get_refresh_token_by_sid", return_value=None),
+        patch("web.db.delete_web_sessions") as mock_delete,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            follow_redirects=False,
+        ) as client:
+            if token is not None:
+                client.cookies.set(_COOKIE_NAME, token)
+            resp = await client.get("/web/logout?everywhere=1")
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/login?reason=sign-out-everywhere"
+    set_cookie = resp.headers.get("set-cookie", "")
+    assert _COOKIE_NAME in set_cookie
+    assert "max-age=0" in set_cookie.lower() or "expires=" in set_cookie.lower()
+    mock_delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_web_login_sign_out_everywhere_reason_explains_other_sessions_remain(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    monkeypatch.setattr("web.settings.mcp_base_url", "http://test")
+
+    async with httpx.AsyncClient(
+        transport=ASGITransport(app=app),  # type: ignore[arg-type]
+        base_url="http://test",
+        follow_redirects=False,
+    ) as client:
+        resp = await client.get("/web/login?reason=sign-out-everywhere")
+
+    assert resp.status_code == 200
+    assert "other sessions were not signed out" in resp.text.lower()
+    assert "sign out everywhere" in resp.text.lower()
+    assert "session has expired" not in resp.text.lower()
+    assert "Sign in with Google" in resp.text
+
+
 def test_base_template_renders_sign_out_everywhere_link_when_signed_in() -> None:
     signed_in = _page("audits", {"error": True})
     assert 'href="/web/logout"' in signed_in
