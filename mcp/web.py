@@ -362,16 +362,16 @@ async def web_project(request: Request) -> Response:
 async def web_login(request: Request) -> Response:
     """GET /web/login -- show login page with Google sign-in button."""
     status, user = _get_web_user_status(request)
-    if status == "ok":
+    if status == "ok" and user is not None and user["lachesis_uid"]:
         return RedirectResponse(url="/web/", status_code=302)
 
-    expired = request.query_params.get("reason") == "expired"
+    reason = request.query_params.get("reason")
     state = secrets.token_urlsafe(16)
     base = settings.mcp_base_url.rstrip("/")
     redirect_uri = f"{base}/web/callback"
     login_url = google_authorize_url(redirect_uri, state, offline=False)
 
-    response = _render("login.html", user_email=None, login_url=login_url, expired=expired)
+    response = _render("login.html", user_email=None, login_url=login_url, reason=reason)
     # Store state in short-lived cookie (10 min) to verify in callback
     response.set_cookie(
         _OAUTH_STATE_COOKIE,
@@ -410,15 +410,17 @@ async def web_callback(request: Request) -> Response:
     google_id = user_data["id"]
     email = user_data["email"]
 
-    lachesis_uid: str | None = None
     try:
         db_user = db.upsert_user(google_id, email)
-        lachesis_uid = str(db_user["id"])
     except Exception as exc:
         logger.warning(
             "web_callback: upsert_user failed for account=%s: %s", log_id(google_id), exc
         )
+        response = RedirectResponse(url="/web/login?reason=server_error", status_code=302)
+        response.delete_cookie(_OAUTH_STATE_COOKIE)
+        return response
 
+    lachesis_uid = str(db_user["id"])
     token = create_jwt(google_id, email, lachesis_uid)
 
     response = RedirectResponse(url="/web/", status_code=302)

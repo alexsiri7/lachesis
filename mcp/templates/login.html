@@ -3,7 +3,8 @@
 {% block content %}
 <div class="sign-in">
   <h1>Lachesis dashboard</h1>
-  {% if expired %}<p class="attention">Your session has expired. Please sign in again.</p>{% endif %}
-  <a class="button" href="{{ login_url }}">{% if expired %}Reconnect with Google{% else %}Sign in with Google{% endif %}</a>
+  {% if reason == "expired" %}<p class="attention">Your session has expired. Please sign in again.</p>
+  {% elif reason == "server_error" %}<p class="bad">Sign-in failed on the server. Please try again.</p>{% endif %}
+  <a class="button" href="{{ login_url }}">{% if reason == "expired" %}Reconnect with Google{% else %}Sign in with Google{% endif %}</a>
 </div>
 {% endblock %}

@@ -187,6 +187,58 @@ async def test_web_login_no_session_shows_default_sign_in(
     assert "session has expired" not in resp.text.lower()
 
 
+async def test_web_login_session_without_lachesis_uid_shows_login_not_redirect(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A JWT without lachesis_uid must not bounce from /web/login back to /web/."""
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    monkeypatch.setattr("web.settings.mcp_base_url", "http://test")
+    token = _make_jwt(_TEST_EMAIL)
+
+    async with httpx.AsyncClient(
+        transport=ASGITransport(app=app),  # type: ignore[arg-type]
+        base_url="http://test",
+        follow_redirects=False,
+    ) as client:
+        client.cookies.set(_COOKIE_NAME, token)
+        resp = await client.get("/web/login")
+
+    assert resp.status_code == 200
+    assert "Sign in with Google" in resp.text
+
+
+async def test_web_login_valid_session_redirects_to_dashboard(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signed-in author with lachesis_uid visiting /web/login is redirected to /web/."""
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    token = str(
+        jwt.encode(
+            {
+                "sub": "google-sub",
+                "email": _TEST_EMAIL,
+                "lachesis_uid": "db-uuid",
+                "exp": int(time.time()) + 3600,
+            },
+            _TEST_SECRET,
+            algorithm="HS256",
+        )
+    )
+
+    async with httpx.AsyncClient(
+        transport=ASGITransport(app=app),  # type: ignore[arg-type]
+        base_url="http://test",
+        follow_redirects=False,
+    ) as client:
+        client.cookies.set(_COOKIE_NAME, token)
+        resp = await client.get("/web/login")
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/"
+
+
 def test_extracts_section_in_middle():
     body = "## Why\nBecause users need it.\n## What\nA button."
     assert _extract_section(body, "Why") == "Because users need it."
@@ -483,6 +535,37 @@ async def test_web_callback_starts_a_secure_session(app: object, web_sign_in: No
     assert claims["email"] == _TEST_EMAIL
     assert claims["lachesis_uid"] == "db-uuid"
     assert "max-age=0" in cookies[_OAUTH_STATE_COOKIE].lower()
+
+
+async def test_web_callback_upsert_failure_shows_server_error_without_cookie(
+    app: object, web_sign_in: None
+) -> None:
+    user = {"id": "g", "email": _TEST_EMAIL}
+
+    with (
+        patch("web.exchange_google_code", new=AsyncMock(return_value=user)),
+        patch("web.db.upsert_user", side_effect=RuntimeError("db down")),
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            cookies={_OAUTH_STATE_COOKIE: "st"},
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get("/web/callback?code=gc&state=st")
+            assert resp.status_code == 302
+            assert resp.headers["location"] == "/web/login?reason=server_error"
+            cookies = {c.split("=", 1)[0]: c for c in resp.headers.get_list("set-cookie")}
+            assert _COOKIE_NAME not in cookies
+            assert "max-age=0" in cookies[_OAUTH_STATE_COOKIE].lower()
+
+            login_resp = await client.get(resp.headers["location"])
+
+    assert login_resp.status_code == 200
+    assert "sign-in failed on the server" in login_resp.text.lower()
+    assert "try again" in login_resp.text.lower()
+    assert "Sign in with Google" in login_resp.text
+    assert "session has expired" not in login_resp.text.lower()
 
 
 @pytest.mark.parametrize(("path", "status"), [("/web/fuel", 302), ("/web/cards/projects", 401)])
