@@ -31,7 +31,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
-from jose import JWTError, jwt
+import jwt
 from mcp.server.fastmcp import FastMCP
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
@@ -276,8 +276,8 @@ async def exchange_google_code(code: str, redirect_uri: str) -> dict[str, Any] |
         return None
     try:
         # Decode without verification — we just exchanged the code server-side
-        claims = jwt.get_unverified_claims(id_token_raw)
-    except JWTError as exc:
+        claims = jwt.decode(id_token_raw, options={"verify_signature": False})
+    except jwt.PyJWTError as exc:
         logger.warning("MCP OAuth: failed to decode id_token: %s", exc)
         return None
     email = claims.get("email")

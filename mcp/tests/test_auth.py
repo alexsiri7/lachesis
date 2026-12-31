@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import time
 
+import jwt
 import pytest
-from jose import jwt as jose_jwt
 
 from auth import decode_jwt_ignoring_expiry, resolve_user_id_from_jwt
 
@@ -22,7 +22,7 @@ def _make_jwt(
     payload: dict[str, object] = {"sub": sub, "email": email}
     if lachesis_uid is not None:
         payload["lachesis_uid"] = lachesis_uid
-    return str(jose_jwt.encode(payload, secret, algorithm="HS256"))
+    return str(jwt.encode(payload, secret, algorithm="HS256"))
 
 
 def test_resolve_returns_tuple_with_lachesis_uid(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -124,7 +124,7 @@ def _make_expired_jwt(
     payload: dict[str, object] = {"sub": sub, "email": email, "exp": int(time.time()) - 1}
     if lachesis_uid is not None:
         payload["lachesis_uid"] = lachesis_uid
-    return str(jose_jwt.encode(payload, secret, algorithm="HS256"))
+    return str(jwt.encode(payload, secret, algorithm="HS256"))
 
 
 def test_decode_jwt_ignoring_expiry_returns_tuple_for_expired_token(
@@ -162,3 +162,17 @@ def test_decode_jwt_ignoring_expiry_returns_none_for_wrong_email(
     monkeypatch.setattr("auth.settings.allowed_email", "user@example.com")
     token = _make_expired_jwt("google-sub", "attacker@evil.com")
     assert decode_jwt_ignoring_expiry(token) is None
+
+
+def test_resolve_accepts_token_with_future_iat(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("auth.settings.secret_key", SECRET)
+    monkeypatch.setattr("auth.settings.allowed_email", "user@example.com")
+    now = int(time.time())
+    payload = {
+        "sub": "google-sub",
+        "email": "user@example.com",
+        "iat": now + 60,
+        "exp": now + 3600,
+    }
+    token = str(jwt.encode(payload, SECRET, algorithm="HS256"))
+    assert resolve_user_id_from_jwt(token) == ("google-sub", "user@example.com", None)

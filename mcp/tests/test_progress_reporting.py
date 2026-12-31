@@ -1471,7 +1471,7 @@ async def test_signed_out_visit(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_the_web_view_lists_spec_changes_with_status_and_issue_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from jose import jwt as jose_jwt
+    import jwt
 
     from main import app
     from tools.specs import SpecProgress
@@ -1501,7 +1501,7 @@ async def test_the_web_view_lists_spec_changes_with_status_and_issue_count(
         ),
     )
     monkeypatch.setattr("tools.requirements.get_backlog", AsyncMock(return_value=[]))
-    token = jose_jwt.encode(
+    token = jwt.encode(
         {"sub": "google-sub", "email": "user@example.com", "lachesis_uid": "uid", "exp": 2**31},
         "test-secret",
         algorithm="HS256",
@@ -1528,7 +1528,7 @@ async def _web_questions(
     open_questions: list[dict[str, Any]] | None = None,
     repos: list[str] | None = None,
 ) -> str:
-    from jose import jwt as jose_jwt
+    import jwt
 
     from main import app
     from web import _COOKIE_NAME
@@ -1545,7 +1545,7 @@ async def _web_questions(
     monkeypatch.setattr(
         "web_areas.db.list_open_questions", MagicMock(return_value=open_questions or [])
     )
-    token = jose_jwt.encode(
+    token = jwt.encode(
         {"sub": "google-sub", "email": "user@example.com", "lachesis_uid": "uid", "exp": 2**31},
         "test-secret",
         algorithm="HS256",

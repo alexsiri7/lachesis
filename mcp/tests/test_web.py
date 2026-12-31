@@ -10,9 +10,9 @@ from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import jwt
 import pytest
 from httpx import ASGITransport
-from jose import jwt as jose_jwt
 
 # Ensure mcp/ is on the path so we can import web directly
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -40,7 +40,7 @@ def _make_jwt(email: str, exp_delta_seconds: int = 3600) -> str:
     """Build a real signed JWT suitable for testing."""
     exp = int(time.time()) + exp_delta_seconds
     payload = {"sub": "google-sub", "email": email, "exp": exp}
-    return str(jose_jwt.encode(payload, _TEST_SECRET, algorithm="HS256"))
+    return str(jwt.encode(payload, _TEST_SECRET, algorithm="HS256"))
 
 
 def _make_request(cookie_value: str | None) -> object:

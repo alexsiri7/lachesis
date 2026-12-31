@@ -8,9 +8,9 @@ by the ASGI middleware in main.py.
 from __future__ import annotations
 
 from contextvars import ContextVar
+from typing import Any
 
-from jose import jwt
-from jose.exceptions import JWTError
+import jwt
 
 from settings import email_allowed, settings
 
@@ -21,13 +21,24 @@ current_db_user_id: ContextVar[str | None] = ContextVar("current_db_user_id", de
 via_factory_token: ContextVar[bool] = ContextVar("via_factory_token", default=False)
 
 
-def _decode_jwt(token: str, verify_exp: bool = True) -> tuple[str, str, str | None] | None:
+def _claims(token: str, *, verify_exp: bool = True) -> dict[str, Any] | None:
     if not settings.secret_key:
         return None
     try:
-        options = {} if verify_exp else {"verify_exp": False}
-        payload = jwt.decode(token, settings.secret_key, algorithms=["HS256"], options=options)
-    except JWTError:
+        return jwt.decode(
+            token,
+            settings.secret_key,
+            algorithms=["HS256"],
+            # Allow minor clock skew on iat (matching python-jose), so valid tokens pass.
+            options={"verify_exp": verify_exp, "verify_iat": False},
+        )
+    except jwt.PyJWTError:
+        return None
+
+
+def _decode_jwt(token: str, verify_exp: bool = True) -> tuple[str, str, str | None] | None:
+    payload = _claims(token, verify_exp=verify_exp)
+    if payload is None:
         return None
     sub = payload.get("sub")
     if not sub:
@@ -60,11 +71,6 @@ def decode_jwt_ignoring_expiry(token: str) -> tuple[str, str, str | None] | None
 
 def session_id_of(token: str) -> str | None:
     """The ``sid`` claim of a correctly signed token, expired or not; None without one."""
-    try:
-        payload = jwt.decode(
-            token, settings.secret_key, algorithms=["HS256"], options={"verify_exp": False}
-        )
-    except JWTError:
-        return None
-    sid = payload.get("sid")
+    payload = _claims(token, verify_exp=False)
+    sid = payload.get("sid") if payload else None
     return str(sid) if sid else None

@@ -64,7 +64,7 @@ built as its README says. `MODULE.bazel` has that path. Then, from this folder:
 
 4. Run the tests, from `mcp/`:
 
-       pytest tests/test_proved.py
+       uv run pytest tests/test_proved.py
 
 To check that `mcp/bin/rules` was built from this source, build it and compare the checksum: the
 same source gives the same bytes.

@@ -70,8 +70,10 @@ mcp/               FastMCP app (mirrors kindred/mcp/)
   templates/
     home.html        The dashboard; cards/ holds the inside of each card, <area>.html each page
   Dockerfile
-  pyproject.toml
-  requirements.txt
+  pyproject.toml     Dependencies, ruff, mypy and pytest configuration (run `uv lock` at the root after changing dependencies)
+pyproject.toml       Root uv workspace (keeps `.venv/` outside `mcp/`, because the acceptance harness reloads everything under `mcp/`)
+uv.lock              Locked, hash-checked dependency graph for `lachesis-mcp`
+.python-version      Pins Python 3.12 for `uv`
 proved/             The two rules written and proved in Rattle, with how to change them
 tests/acceptance/   One acceptance test per spec scenario (see "Acceptance tests" below)
   harness/         The only route into the app: MCP over HTTP, GitHub and ntfy stubbed, a disposable Postgres
@@ -102,7 +104,7 @@ Configure `DATABASE_URL` in your environment, then from the `mcp/` directory:
 
 ```bash
 cd mcp
-alembic upgrade head
+uv run alembic upgrade head
 ```
 
 Tables are namespaced `lachesis_` to coexist with other projects on the same instance.
@@ -110,9 +112,9 @@ Tables are namespaced `lachesis_` to coexist with other projects on the same ins
 ## Running locally
 
 ```bash
+uv sync --package lachesis-mcp
 cd mcp
-pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
+uv run uvicorn main:app --reload --port 8000
 ```
 
 ## Acceptance tests
@@ -132,6 +134,6 @@ a superuser, and empties every table but the user's before each test: use a thro
 
 ```bash
 ACCEPTANCE_DATABASE_URL=postgresql://postgres@localhost:5432/lachesis_acceptance \
-  pytest tests/acceptance   # acceptance tests
-pytest ci                   # delivery check unit tests
+  uv run --package lachesis-mcp pytest tests/acceptance   # acceptance tests
+uv run --package lachesis-mcp pytest ci                   # delivery check unit tests
 ```
