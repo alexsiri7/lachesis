@@ -8,6 +8,7 @@ import logging
 from collections.abc import Awaitable, Callable, MutableMapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
+from urllib.parse import urlsplit
 
 import sentry_sdk
 from mcp.server.fastmcp import FastMCP
@@ -81,17 +82,47 @@ start_sentry()
 if not settings.configured_allowed_email:
     logger.error("ALLOWED_EMAIL is not configured; refusing all sign-ins and tokens")
 
+
 # ---------------------------------------------------------------------------
 # Transport security
 # ---------------------------------------------------------------------------
-_allowed_hosts = [h.strip() for h in settings.mcp_allowed_hosts.split(",") if h.strip()]
-if _allowed_hosts:
-    _transport_security = TransportSecuritySettings(
+def _host_from_base_url(base_url: str) -> str | None:
+    raw = base_url.strip()
+    if not raw:
+        return None
+    try:
+        parsed = urlsplit(raw)
+        hostname = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return None
+    if not hostname:
+        return None
+    host = f"[{hostname}]" if ":" in hostname else hostname
+    return f"{host}:{port}" if port is not None else host
+
+
+def _build_transport_security(
+    mcp_allowed_hosts: str, mcp_base_url: str
+) -> TransportSecuritySettings:
+    """Enable DNS-rebinding protection by default using MCP_ALLOWED_HOSTS or MCP_BASE_URL."""
+    allowed_hosts = [h.strip() for h in mcp_allowed_hosts.split(",") if h.strip()]
+    if not allowed_hosts:
+        base_host = _host_from_base_url(mcp_base_url)
+        if base_host:
+            allowed_hosts = [base_host]
+        else:
+            logger.warning(
+                "Neither MCP_ALLOWED_HOSTS nor MCP_BASE_URL yielded an allowed host; "
+                "DNS-rebinding protection is enabled with no allowed hosts"
+            )
+    return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
-        allowed_hosts=_allowed_hosts,
+        allowed_hosts=allowed_hosts,
     )
-else:
-    _transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+
+_transport_security = _build_transport_security(settings.mcp_allowed_hosts, settings.mcp_base_url)
 
 # ---------------------------------------------------------------------------
 # FastMCP instance
