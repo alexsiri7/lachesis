@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import time
@@ -421,6 +422,39 @@ async def test_web_callback_refuses_an_unverified_sign_in(
     assert resp.headers["location"] == "/web/login"
     assert not any(_COOKIE_NAME in cookie for cookie in resp.headers.get_list("set-cookie"))
     assert exchange.called is exchanged
+
+
+@pytest.mark.parametrize(
+    "raw_error",
+    ["access_denied\r\nWARNING: forged", "a" * 150],
+    ids=["crlf_forging", "too_long"],
+)
+async def test_web_callback_does_not_log_raw_google_error(
+    app: object,
+    web_sign_in: None,
+    caplog: pytest.LogCaptureFixture,
+    raw_error: str,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="web"):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            cookies={_OAUTH_STATE_COOKIE: "st"},
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get(
+                "/web/callback", params={"code": "gc", "state": "st", "error": raw_error}
+            )
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/login"
+    assert not any(_COOKIE_NAME in cookie for cookie in resp.headers.get_list("set-cookie"))
+    assert caplog.records
+    for record in caplog.records:
+        message = record.getMessage()
+        assert "\n" not in message
+        assert "\r" not in message
+        assert "a" * 101 not in message
 
 
 async def test_web_callback_starts_a_secure_session(app: object, web_sign_in: None) -> None:

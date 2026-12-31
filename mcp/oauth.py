@@ -69,6 +69,7 @@ _FLOW_KEY = secrets.token_bytes(32)
 # Ties a consent page, and the approval given on it, to the browser it was shown in.
 CONSENT_COOKIE = "lachesis_oauth_flow"
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+_OAUTH_ERROR_RE = re.compile(r"[a-z_]{1,64}")
 
 
 class _Flow(TypedDict):
@@ -600,8 +601,13 @@ def register_routes(mcp_obj: FastMCP) -> None:
         error = qp.get("error", "")
 
         if error:
-            logger.warning("MCP OAuth: Google returned error=%s", error)
-            raise HTTPException(status_code=400, detail=f"Google OAuth error: {error}")
+            logger.warning("MCP OAuth: Google returned error=%r", error[:100])
+            detail = (
+                f"Google OAuth error: {error}"
+                if _OAUTH_ERROR_RE.fullmatch(error)
+                else "Google OAuth error"
+            )
+            raise HTTPException(status_code=400, detail=detail)
         if not code or not state:
             raise HTTPException(status_code=400, detail="code and state required")
 
