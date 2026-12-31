@@ -505,3 +505,70 @@ async def test_the_web_view_refuses_a_factory_token(
     assert resp.status_code == status
     if status == 302:
         assert resp.headers["location"] == "/web/login"
+
+
+@pytest.mark.parametrize("upsert_fails", [False, True])
+async def test_web_callback_never_logs_email_or_google_id(
+    app: object,
+    web_sign_in: None,
+    caplog: pytest.LogCaptureFixture,
+    upsert_fails: bool,
+) -> None:
+    google_id = "google-sub-987654321"
+    user = {"id": google_id, "email": _TEST_EMAIL}
+    upsert_patch = (
+        patch("web.db.upsert_user", side_effect=RuntimeError("db down"))
+        if upsert_fails
+        else patch("web.db.upsert_user", return_value={"id": "db-uuid"})
+    )
+
+    with (
+        patch("web.exchange_google_code", new=AsyncMock(return_value=user)),
+        upsert_patch,
+        caplog.at_level(logging.INFO, logger="web"),
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            cookies={_OAUTH_STATE_COOKIE: "st"},
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get("/web/callback?code=gc&state=st")
+
+    assert resp.status_code == 302
+    assert caplog.records
+    assert _TEST_EMAIL not in caplog.text
+    assert google_id not in caplog.text
+
+
+async def test_web_route_never_logs_sub_when_lachesis_uid_missing(
+    app: object,
+    web_sign_in: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    monkeypatch.setattr("auth.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("auth.settings.allowed_email", _TEST_EMAIL)
+    google_sub = "google-sub-987654321"
+    token = str(
+        jwt.encode(
+            {"sub": google_sub, "email": _TEST_EMAIL, "exp": int(time.time()) + 3600},
+            _TEST_SECRET,
+            algorithm="HS256",
+        )
+    )
+
+    with caplog.at_level(logging.WARNING, logger="web"):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            cookies={_COOKIE_NAME: token},
+            follow_redirects=False,
+        ) as client:
+            resp = await client.get("/web/")
+
+    assert resp.status_code == 302
+    assert caplog.records
+    assert google_sub not in caplog.text
+    assert _TEST_EMAIL not in caplog.text

@@ -17,7 +17,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 import db
 import web_areas
-from auth import current_db_user_id, decode_jwt_ignoring_expiry, resolve_user_id_from_jwt
+from auth import current_db_user_id, decode_jwt_ignoring_expiry, log_id, resolve_user_id_from_jwt
 from oauth import create_jwt, exchange_google_code, google_authorize_url
 from settings import settings
 from tools.repos import normalize_repo
@@ -183,7 +183,7 @@ def _author(request: Request) -> _Author | Response:
     if user is None:
         return RedirectResponse(url="/web/login", status_code=302)
     if not user["lachesis_uid"]:
-        logger.warning("web: JWT has no lachesis_uid for sub=%s", user["sub"])
+        logger.warning("web: JWT has no lachesis_uid for account=%s", log_id(user["sub"]))
         resp = RedirectResponse(url="/web/login", status_code=302)
         resp.delete_cookie(_COOKIE_NAME)
         return resp
@@ -415,7 +415,9 @@ async def web_callback(request: Request) -> Response:
         db_user = db.upsert_user(google_id, email)
         lachesis_uid = str(db_user["id"])
     except Exception as exc:
-        logger.warning("web_callback: upsert_user failed for google_id=%s: %s", google_id, exc)
+        logger.warning(
+            "web_callback: upsert_user failed for account=%s: %s", log_id(google_id), exc
+        )
 
     token = create_jwt(google_id, email, lachesis_uid)
 
@@ -431,7 +433,9 @@ async def web_callback(request: Request) -> Response:
     # Clear the state cookie
     response.delete_cookie(_OAUTH_STATE_COOKIE)
     logger.info(
-        "web_callback: session established for email=%s lachesis_uid=%s", email, lachesis_uid
+        "web_callback: session established for account=%s lachesis_uid=%s",
+        log_id(email),
+        lachesis_uid,
     )
     return response
 

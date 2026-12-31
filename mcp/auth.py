@@ -7,6 +7,9 @@ by the ASGI middleware in main.py.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import secrets
 from contextvars import ContextVar
 from typing import Any
 
@@ -19,6 +22,13 @@ current_user_id: ContextVar[str] = ContextVar("current_user_id")
 current_db_user_id: ContextVar[str | None] = ContextVar("current_db_user_id", default=None)
 # True when this request authenticated with a factory token rather than a Google sign-in.
 via_factory_token: ContextVar[bool] = ContextVar("via_factory_token", default=False)
+
+_LOG_KEY = secrets.token_bytes(32)
+
+
+def log_id(value: str) -> str:
+    """Return a short process-local HMAC tag so emails and Google IDs never reach logs."""
+    return hmac.new(_LOG_KEY, value.encode(), hashlib.sha256).hexdigest()[:12]
 
 
 def _claims(token: str, *, verify_exp: bool = True) -> dict[str, Any] | None:

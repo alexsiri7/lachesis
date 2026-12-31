@@ -7,7 +7,7 @@ import time
 import jwt
 import pytest
 
-from auth import decode_jwt_ignoring_expiry, resolve_user_id_from_jwt
+from auth import decode_jwt_ignoring_expiry, log_id, resolve_user_id_from_jwt
 
 SECRET = "test-secret"
 
@@ -176,3 +176,11 @@ def test_resolve_accepts_token_with_future_iat(monkeypatch: pytest.MonkeyPatch) 
     }
     token = str(jwt.encode(payload, SECRET, algorithm="HS256"))
     assert resolve_user_id_from_jwt(token) == ("google-sub", "user@example.com", None)
+
+
+def test_log_id_hides_value_and_is_stable_within_process() -> None:
+    tag = log_id("alice@example.com")
+    assert len(tag) == 12
+    assert tag == log_id("alice@example.com")
+    assert tag != log_id("bob@example.com")
+    assert "alice" not in tag

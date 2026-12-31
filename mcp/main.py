@@ -25,6 +25,7 @@ from auth import (
     current_db_user_id,
     current_user_id,
     decode_jwt_ignoring_expiry,
+    log_id,
     resolve_user_id_from_jwt,
     session_id_of,
     via_factory_token,
@@ -1400,7 +1401,9 @@ def _apply_user_context(user_id: str, email: str, lachesis_uid: str | None) -> N
             current_db_user_id.set(str(db_user["id"]))
         except Exception:
             logger.warning(
-                "middleware: upsert_user fallback failed for sub=%s", user_id, exc_info=True
+                "middleware: upsert_user fallback failed for account=%s",
+                log_id(user_id),
+                exc_info=True,
             )
 
 
@@ -1497,7 +1500,9 @@ def with_user_context(app: ASGIApp) -> ASGIApp:
                     rt_data = _db.get_refresh_token_by_sid(user_id, sid) if sid else None
                 except Exception as exc:
                     logger.warning(
-                        "middleware: refresh token lookup failed for sub=%s: %s", user_id, exc
+                        "middleware: refresh token lookup failed for account=%s: %s",
+                        log_id(user_id),
+                        exc,
                     )
                     rt_data = None
                 if sid and rt_data is not None:
@@ -1505,7 +1510,9 @@ def with_user_context(app: ASGIApp) -> ASGIApp:
                         lachesis_uid = rt_data.get("lachesis_uid")
                     new_access_token = create_jwt(user_id, email, lachesis_uid, sid=sid)
                     _apply_user_context(user_id, email, lachesis_uid)
-                    logger.info("middleware: auto-refreshed expired token for sub=%s", user_id)
+                    logger.info(
+                        "middleware: auto-refreshed expired token for account=%s", log_id(user_id)
+                    )
 
                     async def _send_with_new_token(event: MutableMapping[str, Any]) -> None:
                         if event["type"] == "http.response.start":
@@ -1521,7 +1528,8 @@ def with_user_context(app: ASGIApp) -> ASGIApp:
 
                 # Expired JWT + no valid refresh token → actionable 401
                 logger.warning(
-                    "middleware: expired token with no valid refresh token for sub=%s", user_id
+                    "middleware: expired token with no valid refresh token for account=%s",
+                    log_id(user_id),
                 )
                 expired_body = json.dumps(
                     {
