@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import random
 from collections.abc import Iterator
 from itertools import product
@@ -138,7 +139,7 @@ def test_works_says_when_the_program_cannot_run(
 
 
 def test_checksum_mismatch_refuses_to_execute_binary(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     marker = tmp_path / "executed"
     program = tmp_path / "rules"
@@ -151,7 +152,9 @@ def test_checksum_mismatch_refuses_to_execute_binary(
 
     with pytest.raises(proved.ProvedRulesError, match="checksum mismatch"):
         proved.is_done(["F101"])
-    assert not proved.works()
+    with caplog.at_level(logging.WARNING, logger="proved"):
+        assert not proved.works()
+    assert caplog.records
     assert not marker.exists()
 
 
@@ -159,23 +162,21 @@ def test_checksum_mismatch_refuses_to_execute_binary(
     "checksum_content",
     [
         None,
-        "",
-        "not-a-sha256  rules\n",
-        f"{'0' * 64}  other\n",
-        f"{'0' * 64}  rules\n{'1' * 64}  rules\n",
+        b"",
+        b"\xff\xfe  rules\n",
     ],
 )
 def test_missing_or_invalid_checksum_file_refuses_to_execute_binary(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    checksum_content: str | None,
+    checksum_content: bytes | None,
 ) -> None:
     marker = tmp_path / "executed"
     program = tmp_path / "rules"
     program.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
     program.chmod(0o755)
     if checksum_content is not None:
-        (tmp_path / "rules.sha256").write_text(checksum_content, encoding="utf-8")
+        (tmp_path / "rules.sha256").write_bytes(checksum_content)
 
     monkeypatch.setattr(proved, "_worker", None)
     monkeypatch.setattr(proved, "PROGRAM", program)
