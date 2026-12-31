@@ -26,11 +26,9 @@ via_factory_token: ContextVar[bool] = ContextVar("via_factory_token", default=Fa
 _LOG_KEY = secrets.token_bytes(32)
 
 
-def log_id(value: object) -> str:
+def log_id(value: str) -> str:
     """Return a short process-local HMAC tag so emails and Google IDs never reach logs."""
-    if not value:
-        return "none"
-    return hmac.new(_LOG_KEY, str(value).encode("utf-8"), hashlib.sha256).hexdigest()[:12]
+    return hmac.new(_LOG_KEY, value.encode(), hashlib.sha256).hexdigest()[:12]
 
 
 def _claims(token: str, *, verify_exp: bool = True) -> dict[str, Any] | None:

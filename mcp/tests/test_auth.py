@@ -184,5 +184,3 @@ def test_log_id_hides_value_and_is_stable_within_process() -> None:
     assert tag == log_id("alice@example.com")
     assert tag != log_id("bob@example.com")
     assert "alice" not in tag
-    assert log_id("") == "none"
-    assert log_id(None) == "none"
