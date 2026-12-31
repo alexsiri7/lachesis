@@ -13,6 +13,7 @@ class Settings(BaseSettings):
 
     mcp_host: str = "0.0.0.0"
     mcp_port: int = 8000
+    # Comma-separated allowed Host headers for /mcp; empty defaults to the host of MCP_BASE_URL.
     mcp_allowed_hosts: str = ""
 
     github_pat: str = ""
