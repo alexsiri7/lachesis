@@ -20,6 +20,7 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import IntegrityError
 
 import db
+import oauth
 from settings import Settings
 
 _ACCEPTANCE_URL = os.environ.get("ACCEPTANCE_DATABASE_URL", "")
@@ -253,3 +254,84 @@ def test_revoke_refresh_grant_grace_and_predecessor_rules(
     assert db.revoke_refresh_grant("u1", "g3", "s3", 60) is True
     assert db.get_refresh_token(t4) is None
     assert db.get_refresh_token(other_grant) is not None
+
+
+def test_rotate_refresh_token_resets_grace_window_and_extends_expiry(
+    pg_refresh_table: Engine,
+) -> None:
+    initial_expires = datetime.now(UTC) + timedelta(days=1)
+    extended_expires = datetime.now(UTC) + timedelta(days=30)
+    db.upsert_refresh_token(
+        "t0",
+        {"user_id": "u1", "client_id": "c1", "grant": "g1", "sid": "s0"},
+        initial_expires,
+    )
+    with pg_refresh_table.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE lachesis_refresh_tokens "
+                "SET created_at = now() - interval '2 hours' "
+                "WHERE data->>'grant' = 'g1'"
+            )
+        )
+
+    assert (
+        db.rotate_refresh_token(
+            "t0",
+            "t1",
+            {"user_id": "u1", "client_id": "c1", "grant": "g1", "sid": "s1", "prev_sid": "s0"},
+            extended_expires,
+        )
+        is True
+    )
+    # Retrying t0 immediately after rotation must keep t1 alive even though t0 was >60s old.
+    assert db.revoke_refresh_grant("u1", "g1", "s0", 60) is False
+    assert db.get_refresh_token("t1") is not None
+
+    rows = db.list_active_refresh_tokens()
+    assert len(rows) == 1
+    assert rows[0]["expires_at"] > initial_expires + timedelta(days=1)
+    assert abs((rows[0]["expires_at"] - extended_expires).total_seconds()) < 1
+
+
+def test_oauth_issue_rotate_and_revoke_reuse_against_postgres(
+    pg_refresh_table: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret-key-at-least-32-bytes")
+
+    r0 = oauth._issue_token_response("u1", "u@example.com", "c1", "mcp")
+    rt0 = json.loads(bytes(r0.body))["refresh_token"]
+    s0 = db.get_refresh_token(rt0)
+    assert s0 is not None
+
+    r1 = oauth._issue_token_response(
+        "u1",
+        "u@example.com",
+        "c1",
+        "mcp",
+        grant=s0.get("grant"),
+        prev_sid=s0.get("sid"),
+        replaces=rt0,
+    )
+    rt1 = json.loads(bytes(r1.body))["refresh_token"]
+    s1 = db.get_refresh_token(rt1)
+    assert s1 is not None
+
+    r2 = oauth._issue_token_response(
+        "u1",
+        "u@example.com",
+        "c1",
+        "mcp",
+        grant=s1.get("grant"),
+        prev_sid=s1.get("sid"),
+        replaces=rt1,
+    )
+    rt2 = json.loads(bytes(r2.body))["refresh_token"]
+
+    # Immediate predecessor within grace keeps the session alive.
+    oauth._revoke_if_reused(rt1)
+    assert db.get_refresh_token(rt2) is not None
+
+    # Older spent token revokes the active grant immediately.
+    oauth._revoke_if_reused(rt0)
+    assert db.get_refresh_token(rt2) is None
