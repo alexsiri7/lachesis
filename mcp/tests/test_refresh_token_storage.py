@@ -32,6 +32,7 @@ pytestmark = pytest.mark.skipif(
 _VERSIONS_DIR = Path(__file__).resolve().parent.parent / "alembic" / "versions"
 _MIGRATION_003 = _VERSIONS_DIR / "003_oauth_persistence.py"
 _MIGRATION_042 = _VERSIONS_DIR / "042_hash_refresh_tokens.py"
+_MIGRATION_043 = _VERSIONS_DIR / "043_purge_unused_oauth_clients.py"
 
 
 def _load_migration(path: Path) -> Any:
@@ -335,3 +336,115 @@ def test_oauth_issue_rotate_and_revoke_reuse_against_postgres(
     # Older spent token revokes the active grant immediately.
     oauth._revoke_if_reused(rt0)
     assert db.get_refresh_token(rt2) is None
+
+
+def _insert_client(engine: Engine, client_id: str, age: timedelta) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO lachesis_oauth_clients (client_id, data, created_at) "
+                "VALUES (:client_id, CAST(:data AS jsonb), :created_at)"
+            ),
+            {
+                "client_id": client_id,
+                "data": json.dumps({"client_id": client_id}),
+                "created_at": datetime.now(UTC) - age,
+            },
+        )
+
+
+def _client_ids(engine: Engine) -> set[str]:
+    with engine.connect() as conn:
+        return set(
+            conn.execute(text("SELECT client_id FROM lachesis_oauth_clients")).scalars().all()
+        )
+
+
+def _backdate_token(engine: Engine, raw_token: str, age: timedelta) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE lachesis_refresh_tokens SET created_at = :created_at WHERE token = :tok"),
+            {"created_at": datetime.now(UTC) - age, "tok": db.token_hash(raw_token)},
+        )
+
+
+def test_purge_oauth_records_removes_unused_clients_and_expired_tokens(
+    pg_refresh_table: Engine,
+) -> None:
+    _insert_client(pg_refresh_table, "unused_8d", timedelta(days=8))
+    _insert_client(pg_refresh_table, "unused_1d", timedelta(days=1))
+    _insert_client(pg_refresh_table, "live_10d", timedelta(days=10))
+    _insert_client(pg_refresh_table, "old_used_60d", timedelta(days=60))
+
+    live_tok = "live-tok-" + secrets.token_urlsafe(8)
+    db.upsert_refresh_token(
+        live_tok,
+        {"user_id": "u1", "client_id": "live_10d", "grant": "g1", "sid": "s1"},
+        datetime.now(UTC) + timedelta(days=20),
+    )
+    _backdate_token(pg_refresh_table, live_tok, timedelta(days=10))
+
+    expired_tok = "expired-tok-" + secrets.token_urlsafe(8)
+    db.upsert_refresh_token(
+        expired_tok,
+        {"user_id": "u1", "client_id": "old_used_60d", "grant": "g2", "sid": "s2"},
+        datetime.now(UTC) - timedelta(days=1),
+    )
+    _backdate_token(pg_refresh_table, expired_tok, timedelta(days=31))
+
+    assert db.purge_oauth_records(
+        oauth.UNUSED_CLIENT_TTL_SECONDS, oauth.REFRESH_TOKEN_TTL_SECONDS
+    ) == (1, 1)
+    assert db.purge_oauth_records(
+        oauth.UNUSED_CLIENT_TTL_SECONDS, oauth.REFRESH_TOKEN_TTL_SECONDS
+    ) == (0, 0)
+
+    assert _client_ids(pg_refresh_table) == {"unused_1d", "live_10d", "old_used_60d"}
+    assert _stored_tokens(pg_refresh_table) == [db.token_hash(live_tok)]
+    assert db.get_refresh_token(live_tok) is not None
+
+
+def test_revoked_session_keeps_client_and_blocks_replay_across_purge(
+    pg_refresh_table: Engine,
+) -> None:
+    _insert_client(pg_refresh_table, "revoked_10d", timedelta(days=10))
+    revoked_tok = "revoked-tok-" + secrets.token_urlsafe(8)
+    db.upsert_refresh_token(
+        revoked_tok,
+        {"user_id": "u1", "client_id": "revoked_10d", "grant": "g1", "sid": "s1"},
+        datetime.now(UTC) + timedelta(days=20),
+    )
+    _backdate_token(pg_refresh_table, revoked_tok, timedelta(days=10))
+
+    assert db.revoke_refresh_grant("u1", "g1", "other", 60) is True
+    assert db.get_refresh_token(revoked_tok) is None
+    assert db.revoke_refresh_grant("u1", "g1", "other", 60) is False
+
+    assert db.purge_oauth_records(
+        oauth.UNUSED_CLIENT_TTL_SECONDS, oauth.REFRESH_TOKEN_TTL_SECONDS
+    ) == (0, 0)
+    assert "revoked_10d" in _client_ids(pg_refresh_table)
+    assert db.get_oauth_client("revoked_10d") is not None
+
+
+def test_migration_043_purges_old_unused_clients_once(pg_refresh_table: Engine) -> None:
+    _insert_client(pg_refresh_table, "old_unused", timedelta(days=90))
+    _insert_client(pg_refresh_table, "old_used_expired", timedelta(days=90))
+    _insert_client(pg_refresh_table, "fresh_unused", timedelta(days=1))
+
+    expired_tok = "old-expired-" + secrets.token_urlsafe(8)
+    db.upsert_refresh_token(
+        expired_tok,
+        {"user_id": "u1", "client_id": "old_used_expired", "grant": "g1", "sid": "s1"},
+        datetime.now(UTC) - timedelta(days=50),
+    )
+    _backdate_token(pg_refresh_table, expired_tok, timedelta(days=80))
+
+    migration_043 = _load_migration(_MIGRATION_043)
+    with (
+        pg_refresh_table.begin() as conn,
+        Operations.context(MigrationContext.configure(conn)),
+    ):
+        migration_043.upgrade()
+
+    assert _client_ids(pg_refresh_table) == {"old_used_expired", "fresh_unused"}

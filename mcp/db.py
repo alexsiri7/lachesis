@@ -6,8 +6,10 @@ Tables (all namespaced lachesis_):
                             decides when its requirements count as in production and the
                             settings that could not be configured for unattended merges,
                             and whether its plan lacks auto-merge
-  lachesis_oauth_clients  — persisted OAuth client registrations
-  lachesis_refresh_tokens — persisted refresh tokens (with expiry)
+  lachesis_oauth_clients  — persisted OAuth client registrations (unused rows purged after
+                            7 days when no refresh token exists within 30 days of registration)
+  lachesis_refresh_tokens — persisted refresh tokens (with expiry; expired rows purged 30 days
+                            after issue)
   lachesis_backlog        — per-repo backlog flags (interrupt)
   lachesis_focus          — the repositories and milestones the author has focused on
   lachesis_ntfy_config    — per-account ntfy server, topic and token
@@ -368,12 +370,20 @@ def rotate_refresh_token(old: str, new: str, data: dict[str, Any], expires_at: d
 
 
 def revoke_refresh_grant(user_id: str, grant: str, presented_sid: str, grace_seconds: int) -> bool:
-    """Delete *user_id*'s active token for *grant* unless *presented_sid* is in grace."""
+    """Expire *user_id*'s active token for *grant* unless *presented_sid* is in grace.
+
+    The row is expired by setting ``expires_at = created_at`` rather than deleted:
+    the retention purge relies on the row as evidence that its client signed in,
+    and using ``created_at`` instead of ``now()`` prevents a concurrent rotation
+    from reviving the session.
+    """
     sql = text(
         """
-        DELETE FROM lachesis_refresh_tokens
+        UPDATE lachesis_refresh_tokens
+        SET expires_at = created_at
         WHERE data->>'grant' = :grant
           AND data->>'user_id' = :user_id
+          AND expires_at > now()
           AND (
               data->>'prev_sid' IS DISTINCT FROM :presented_sid
               OR created_at <= now() - make_interval(secs => :grace_seconds)
@@ -425,6 +435,47 @@ def list_active_refresh_tokens() -> list[dict[str, Any]]:
         {"token": str(r["token"]), "data": dict(r["data"]), "expires_at": r["expires_at"]}
         for r in rows
     ]
+
+
+def purge_oauth_records(unused_client_seconds: int, retention_seconds: int) -> tuple[int, int]:
+    """Delete expired refresh tokens and never-used OAuth clients in one transaction.
+
+    Clients are only deleted when aged between ``unused_client_seconds`` and
+    ``retention_seconds`` with no row in ``lachesis_refresh_tokens``. Both
+    statements must share ``retention_seconds`` so that a client older than
+    ``retention_seconds`` whose token rows were already purged is never mistaken
+    for never-used. Returns ``(clients_deleted, tokens_deleted)``.
+    """
+    delete_clients_sql = text(
+        """
+        DELETE FROM lachesis_oauth_clients c
+        WHERE c.created_at <= now() - make_interval(secs => :unused_client_seconds)
+          AND c.created_at > now() - make_interval(secs => :retention_seconds)
+          AND NOT EXISTS (
+              SELECT 1 FROM lachesis_refresh_tokens t WHERE t.data->>'client_id' = c.client_id
+          )
+        """
+    )
+    delete_tokens_sql = text(
+        """
+        DELETE FROM lachesis_refresh_tokens
+        WHERE expires_at <= now()
+          AND created_at <= now() - make_interval(secs => :retention_seconds)
+        """
+    )
+    with _engine().begin() as conn:
+        client_result = conn.execute(
+            delete_clients_sql,
+            {
+                "unused_client_seconds": unused_client_seconds,
+                "retention_seconds": retention_seconds,
+            },
+        )
+        token_result = conn.execute(
+            delete_tokens_sql,
+            {"retention_seconds": retention_seconds},
+        )
+    return client_result.rowcount, token_result.rowcount
 
 
 # ---------------------------------------------------------------------------

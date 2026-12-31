@@ -138,7 +138,11 @@ mcp: FastMCP = FastMCP(
 # ---------------------------------------------------------------------------
 # OAuth 2.1 + discovery routes
 # ---------------------------------------------------------------------------
-from oauth import create_jwt  # noqa: E402
+from oauth import (  # noqa: E402
+    REFRESH_TOKEN_TTL_SECONDS,
+    UNUSED_CLIENT_TTL_SECONDS,
+    create_jwt,
+)
 from oauth import register_routes as _register_oauth_routes  # noqa: E402
 
 _register_oauth_routes(mcp)
@@ -1382,12 +1386,34 @@ def _check_refresh_token_health() -> None:
 _startup_tasks: set[asyncio.Task[None]] = set()
 
 
+_PURGE_INTERVAL_SECONDS = 60 * 60 * 24
+
+
 async def _prepare_registered_repos() -> None:
     """Configure every registered repo for unattended merges. Non-fatal if DB unavailable."""
     try:
         await repo_tools.prepare_registered_repos()
     except Exception as exc:
         logger.warning("startup preparation of registered repos failed: %s", exc)
+
+
+async def _purge_oauth_records_daily() -> None:
+    """Periodically purge expired refresh tokens and never-used OAuth clients."""
+    while True:
+        try:
+            clients_deleted, tokens_deleted = await asyncio.to_thread(
+                _db.purge_oauth_records,
+                UNUSED_CLIENT_TTL_SECONDS,
+                REFRESH_TOKEN_TTL_SECONDS,
+            )
+            logger.info(
+                "oauth retention purge: removed %d unused client(s) and %d expired token(s)",
+                clients_deleted,
+                tokens_deleted,
+            )
+        except Exception as exc:
+            logger.warning("oauth retention purge failed: %s", exc)
+        await asyncio.sleep(_PURGE_INTERVAL_SECONDS)
 
 
 def _apply_user_context(user_id: str, email: str, lachesis_uid: str | None) -> None:
@@ -1444,9 +1470,10 @@ def with_user_context(app: ASGIApp) -> ASGIApp:
         if not _startup_check_done:
             _startup_check_done = True
             _check_refresh_token_health()
-            task = asyncio.create_task(_prepare_registered_repos())
-            _startup_tasks.add(task)
-            task.add_done_callback(_startup_tasks.discard)
+            for coro in (_prepare_registered_repos(), _purge_oauth_records_daily()):
+                task = asyncio.create_task(coro)
+                _startup_tasks.add(task)
+                task.add_done_callback(_startup_tasks.discard)
 
         headers = dict(scope.get("headers", []))
         auth_header = headers.get(b"authorization", b"").decode("ascii", errors="replace")

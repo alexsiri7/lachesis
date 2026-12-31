@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from datetime import UTC, datetime, timedelta
@@ -297,3 +298,64 @@ async def test_middleware_never_logs_sub_or_email(
     assert len(caplog.records) >= 4
     assert sub not in caplog.text
     assert email not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_purge_oauth_records_daily_survives_failure() -> None:
+    import main
+    import oauth
+
+    sleep_calls: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        if len(sleep_calls) >= 2:
+            raise asyncio.CancelledError
+
+    with (
+        patch(
+            "main._db.purge_oauth_records",
+            side_effect=[RuntimeError("db down"), (1, 2)],
+        ) as purge_mock,
+        patch("main.asyncio.sleep", side_effect=fake_sleep),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await main._purge_oauth_records_daily()
+
+    assert purge_mock.call_count == 2
+    assert purge_mock.call_args_list == [
+        ((oauth.UNUSED_CLIENT_TTL_SECONDS, oauth.REFRESH_TOKEN_TTL_SECONDS), {}),
+        ((oauth.UNUSED_CLIENT_TTL_SECONDS, oauth.REFRESH_TOKEN_TTL_SECONDS), {}),
+    ]
+    assert sleep_calls == [main._PURGE_INTERVAL_SECONDS, main._PURGE_INTERVAL_SECONDS]
+
+
+@pytest.mark.asyncio
+async def test_first_request_starts_daily_oauth_purge(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import main
+
+    monkeypatch.setattr("main._startup_check_done", False)
+    started = asyncio.Event()
+
+    async def fake_purge() -> None:
+        started.set()
+
+    async def fake_prepare() -> None:
+        return None
+
+    with (
+        patch("main._check_refresh_token_health"),
+        patch("main._prepare_registered_repos", side_effect=fake_prepare),
+        patch("main._purge_oauth_records_daily", side_effect=fake_purge),
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            resp = await client.get("/ping")
+        await asyncio.wait_for(started.wait(), timeout=1.0)
+        await asyncio.gather(*list(main._startup_tasks))
+
+    assert resp.status_code == 404
