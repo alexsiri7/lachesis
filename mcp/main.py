@@ -8,8 +8,8 @@ import logging
 from collections.abc import Awaitable, Callable, MutableMapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, get_args
-from urllib.parse import urlsplit
 
+import httpx
 import sentry_sdk
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -91,15 +91,12 @@ def _host_from_base_url(base_url: str) -> str | None:
     if not raw:
         return None
     try:
-        parsed = urlsplit(raw)
-        hostname = parsed.hostname
-        port = parsed.port
-    except ValueError:
+        parsed = httpx.URL(raw)
+    except httpx.InvalidURL:
         return None
-    if not hostname:
+    if not parsed.host:
         return None
-    host = f"[{hostname}]" if ":" in hostname else hostname
-    return f"{host}:{port}" if port is not None else host
+    return parsed.netloc.decode("ascii")
 
 
 def _build_transport_security(

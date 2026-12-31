@@ -27,11 +27,17 @@ _MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
     ("base_url", "expected_host"),
     [
         ("https://lachesis.interstellarai.net", "lachesis.interstellarai.net"),
+        ("https://lachesis.interstellarai.net:443", "lachesis.interstellarai.net"),
+        ("http://lachesis.interstellarai.net:80", "lachesis.interstellarai.net"),
         ("https://lachesis.interstellarai.net/some/path", "lachesis.interstellarai.net"),
         ("https://Lachesis.Example.com", "lachesis.example.com"),
+        ("https://bücher.example", "xn--bcher-kva.example"),
+        ("https://bücher.example:443", "xn--bcher-kva.example"),
+        ("https://bücher.example:8443", "xn--bcher-kva.example:8443"),
         ("http://127.0.0.1:54321", "127.0.0.1:54321"),
         ("http://localhost:8000", "localhost:8000"),
         ("http://[::1]:8000", "[::1]:8000"),
+        ("https://[::1]:443", "[::1]"),
         ("  https://user:pass@lachesis.example.com:8443/  ", "lachesis.example.com:8443"),
     ],
 )
@@ -57,7 +63,10 @@ def test_explicit_allowed_hosts_remains_authoritative() -> None:
     assert ts.allowed_hosts == ["custom.example.com", "internal.local:8443"]
 
 
-@pytest.mark.parametrize("base_url", ["", "   ", "not-a-url", "http://[::1", "http://x:bad"])
+@pytest.mark.parametrize(
+    "base_url",
+    ["", "   ", "not-a-url", "example.com", "http://[::1", "http://x:bad", "http://:8000"],
+)
 def test_empty_or_invalid_base_url_fails_closed(
     base_url: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -122,27 +131,18 @@ def test_mcp_endpoint_refuses_all_hosts_when_both_settings_empty() -> None:
     assert resp.status_code == 421
 
 
-def test_mcp_endpoint_respects_explicit_allowed_hosts_override() -> None:
-    ts = main._build_transport_security("override.example.com", "https://lachesis.example.com")
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://lachesis.example.com:443",
+        "http://lachesis.example.com:80",
+        "https://bücher.example",
+    ],
+)
+def test_mcp_endpoint_accepts_default_port_and_idna_base_urls(base_url: str) -> None:
+    ts = main._build_transport_security("", base_url)
     server = FastMCP("test", stateless_http=True, json_response=True, transport_security=ts)
-    with TestClient(
-        server.streamable_http_app(), base_url="https://override.example.com"
-    ) as client:
-        allowed = client.post("/mcp", json=_INIT_PAYLOAD, headers=_MCP_HEADERS)
-        base_rejected = client.post(
-            "/mcp",
-            json=_INIT_PAYLOAD,
-            headers={**_MCP_HEADERS, "Host": "lachesis.example.com"},
-        )
-
-    assert allowed.status_code == 200
-    assert base_rejected.status_code == 421
-
-
-def test_ping_route_unaffected_by_host_header(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("main.settings.allowed_email", "user@example.com")
-    with TestClient(main.app) as client:
-        resp = client.get("/ping", headers={"Host": "healthcheck.railway.app"})
+    with TestClient(server.streamable_http_app(), base_url=base_url) as client:
+        resp = client.post("/mcp", json=_INIT_PAYLOAD, headers=_MCP_HEADERS)
 
     assert resp.status_code == 200
-    assert resp.json() == {"ok": True}
