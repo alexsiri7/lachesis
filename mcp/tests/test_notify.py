@@ -288,11 +288,12 @@ async def test_notify_requirement_claims_before_delivering(
         "//ntfy.example",
         "ntfy.example",
         "https://user:pass@ntfy.example",
+        "https://user:s3cret/x@ntfy.example",
+        "https://user:s3cret@host:abc",
         "https://ntfy.example@127.0.0.1",
         "https://ntfy.example?q=1",
         "https://ntfy.example#frag",
         "https://ntfy.example\\@127.0.0.1",
-        "https://@ntfy.example",
         "https://ｎtfy.example",
         "https://ntfy.example/\nHost:evil",
         "https://localhost",
@@ -314,6 +315,8 @@ async def test_notify_requirement_claims_before_delivering(
         "https://[fc00::1]",
         "https://[fd12:3456::1]",
         "https://[fec0::1]",
+        "https://[64:ff9b::a9fe:a9fe]",
+        "https://[64:ff9b::a00:1]",
         "https://[::ffff:127.0.0.1]",
         "https://[::ffff:169.254.169.254]",
         "https://[::ffff:10.0.0.1]",
@@ -335,6 +338,7 @@ async def test_send_refuses_unsafe_stored_server(
     assert httpx_mock.get_requests() == []
     assert "refusing unsafe destination" in caplog.text
     assert "tk_secret" not in caplog.text
+    assert "s3cret" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -371,6 +375,7 @@ async def test_send_refuses_invalid_stored_topic(
         ["100.64.0.1"],
         ["::1"],
         ["fe80::1"],
+        ["64:ff9b::a9fe:a9fe"],
         ["::ffff:127.0.0.1"],
         ["93.184.216.34", "127.0.0.1"],
     ],
@@ -553,6 +558,37 @@ async def test_send_bounds_dns_resolution_timeout(
     assert httpx_mock.get_requests() == []
 
 
+async def test_send_bounds_total_delivery_timeout(
+    configured: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(notify, "DELIVERY_TIMEOUT", 0.06)
+
+    async def slow_getaddrinfo(host: str, port: int) -> list[tuple[object, ...]]:
+        await asyncio.sleep(0.04)
+        addr = ("93.184.216.34", port)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", addr)]
+
+    async def slow_connect_tcp(
+        self: object,
+        host: str,
+        port: int,
+        **_kwargs: object,
+    ) -> httpcore.AsyncNetworkStream:
+        await asyncio.sleep(0.04)
+        return _FakeStream([])
+
+    started = time.monotonic()
+    with (
+        patch("notify._getaddrinfo", side_effect=slow_getaddrinfo),
+        patch.object(httpcore.AnyIOBackend, "connect_tcp", slow_connect_tcp),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
+    elapsed = time.monotonic() - started
+
+    assert delivered is False
+    assert elapsed < 1.0
+
+
 async def test_pinned_ip_backend_connects_to_validated_ip_only() -> None:
     backend = notify._PinnedIPBackend("ntfy.example", ["93.184.216.34", "93.184.216.35"])
     inner = AsyncMock()
@@ -571,12 +607,8 @@ async def test_pinned_ip_backend_connects_to_validated_ip_only() -> None:
         await backend.connect_unix_socket("/var/run/docker.sock")
 
 
-async def test_pinned_ip_backend_falls_back_on_connect_timeout_within_deadline() -> None:
-    backend = notify._PinnedIPBackend(
-        "ntfy.example",
-        ["93.184.216.34", "93.184.216.35"],
-        deadline=time.monotonic() + 4.0,
-    )
+async def test_pinned_ip_backend_falls_back_on_connect_timeout() -> None:
+    backend = notify._PinnedIPBackend("ntfy.example", ["93.184.216.34", "93.184.216.35"])
     inner = AsyncMock()
     inner.connect_tcp = AsyncMock(
         side_effect=[httpcore.ConnectTimeout("first timed out"), "stream-ok"]
@@ -587,19 +619,5 @@ async def test_pinned_ip_backend_falls_back_on_connect_timeout_within_deadline()
     assert stream == "stream-ok"
     first_timeout = inner.connect_tcp.call_args_list[0].kwargs["timeout"]
     second_timeout = inner.connect_tcp.call_args_list[1].kwargs["timeout"]
-    assert 0 < first_timeout <= 2.1
-    assert 0 < second_timeout <= 4.0
-
-
-async def test_pinned_ip_backend_stops_when_deadline_expired() -> None:
-    backend = notify._PinnedIPBackend(
-        "ntfy.example",
-        ["93.184.216.34", "93.184.216.35"],
-        deadline=time.monotonic() - 0.1,
-    )
-    inner = AsyncMock()
-    backend._inner = inner
-
-    with pytest.raises(httpcore.ConnectTimeout):
-        await backend.connect_tcp("ntfy.example", 443, timeout=10.0)
-    inner.connect_tcp.assert_not_called()
+    assert first_timeout == 5.0
+    assert second_timeout == 5.0

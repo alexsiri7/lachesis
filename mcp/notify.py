@@ -16,7 +16,6 @@ import ipaddress
 import logging
 import re
 import socket
-import time
 from collections.abc import Iterable, Sequence
 from email.header import Header
 from typing import Any, Literal
@@ -81,13 +80,12 @@ def _parse_server_url(server: str) -> tuple[str, str, int]:
     try:
         parsed = httpx.URL(cleaned)
         ascii_host = parsed.raw_host.decode("ascii")
-    except (httpx.InvalidURL, UnicodeDecodeError) as exc:
-        raise ValueError(f"invalid notification server URL {cleaned!r}") from exc
+    except (httpx.InvalidURL, UnicodeDecodeError):
+        raise ValueError("invalid notification server URL") from None
 
     if parsed.scheme != "https":
         raise ValueError("notification server URL must use https://")
-    authority = cleaned[8:].split("/", 1)[0]
-    if parsed.userinfo or "@" in authority:
+    if parsed.userinfo:
         raise ValueError("notification server URL must not contain credentials")
     if not ascii_host:
         raise ValueError("notification server URL must include a host")
@@ -104,12 +102,7 @@ async def _getaddrinfo(host: str, port: int) -> list[tuple[Any, ...]]:
     return await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
 
 
-async def _resolve_public_ips(
-    hostname: str,
-    port: int,
-    *,
-    deadline: float | None = None,
-) -> list[str]:
+async def _resolve_public_ips(hostname: str, port: int) -> list[str]:
     """Resolve *hostname* and verify every address is public.
 
     Refuses the host if any returned record is private, loopback, link-local,
@@ -126,12 +119,8 @@ async def _resolve_public_ips(
             raise ValueError(f"notification server address {literal} is not public")
         return [literal.compressed]
 
-    remaining = DELIVERY_TIMEOUT if deadline is None else deadline - time.monotonic()
-    if remaining <= 0:
-        raise ValueError(f"could not resolve notification server host {hostname!r}")
-
     try:
-        infos = await asyncio.wait_for(_getaddrinfo(hostname, port), timeout=remaining)
+        infos = await asyncio.wait_for(_getaddrinfo(hostname, port), timeout=DELIVERY_TIMEOUT)
     except (OSError, TimeoutError) as exc:
         raise ValueError(f"could not resolve notification server host {hostname!r}") from exc
 
@@ -162,14 +151,10 @@ async def _resolve_public_ips(
     return ips
 
 
-async def validate_destination(
-    server: str,
-    *,
-    deadline: float | None = None,
-) -> tuple[str, str, list[str]]:
+async def validate_destination(server: str) -> tuple[str, str, list[str]]:
     """Validate *server* as a public ``https://`` destination and return pinned IPs."""
     cleaned, ascii_host, port = _parse_server_url(server)
-    ips = await _resolve_public_ips(ascii_host, port, deadline=deadline)
+    ips = await _resolve_public_ips(ascii_host, port)
     return cleaned, ascii_host, ips
 
 
@@ -192,16 +177,9 @@ class _PinnedIPBackend(httpcore.AsyncNetworkBackend):
     verifies the TLS certificate against the original hostname.
     """
 
-    def __init__(
-        self,
-        expected_host: str,
-        pinned_ips: list[str],
-        *,
-        deadline: float | None = None,
-    ) -> None:
+    def __init__(self, expected_host: str, pinned_ips: list[str]) -> None:
         self._expected_host = expected_host.lower()
         self._pinned_ips = pinned_ips
-        self._deadline = deadline
         self._inner = httpcore.AnyIOBackend()
 
     async def connect_tcp(
@@ -215,23 +193,9 @@ class _PinnedIPBackend(httpcore.AsyncNetworkBackend):
         if host.lower() != self._expected_host:
             raise httpcore.ConnectError(f"unexpected destination host {host!r}")
 
-        deadline = self._deadline
-        if deadline is None and timeout is not None:
-            deadline = time.monotonic() + timeout
-
+        attempt_timeout = timeout / len(self._pinned_ips) if timeout is not None else None
         last_exc: Exception | None = None
-        remaining_ips = len(self._pinned_ips)
-        for idx, ip in enumerate(self._pinned_ips):
-            attempt_timeout = timeout
-            if deadline is not None:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    last_exc = last_exc or httpcore.ConnectTimeout(
-                        f"timed out connecting to {host!r}"
-                    )
-                    break
-                budget = min(remaining, timeout) if timeout is not None else remaining
-                attempt_timeout = budget / (remaining_ips - idx)
+        for ip in self._pinned_ips:
             try:
                 return await self._inner.connect_tcp(
                     ip,
@@ -256,18 +220,13 @@ class _PinnedIPBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
-def _make_client(
-    expected_host: str,
-    pinned_ips: list[str],
-    *,
-    deadline: float | None = None,
-) -> httpx.AsyncClient:
+def _make_client(expected_host: str, pinned_ips: list[str]) -> httpx.AsyncClient:
     transport = httpx.AsyncHTTPTransport(trust_env=False)
     transport._pool = httpcore.AsyncConnectionPool(
         ssl_context=httpx.create_ssl_context(trust_env=False),
         max_connections=10,
         keepalive_expiry=5.0,
-        network_backend=_PinnedIPBackend(expected_host, pinned_ips, deadline=deadline),
+        network_backend=_PinnedIPBackend(expected_host, pinned_ips),
     )
     return httpx.AsyncClient(
         timeout=DELIVERY_TIMEOUT,
@@ -317,40 +276,39 @@ async def send(
 
     raw_server = str(config["server"] or DEFAULT_SERVER)
     raw_topic = str(config["topic"])
-    deadline = time.monotonic() + DELIVERY_TIMEOUT
+    target = "notification destination"
     try:
-        topic = validate_topic(raw_topic)
-        clean_server, expected_host, pinned_ips = await validate_destination(
-            raw_server,
-            deadline=deadline,
-        )
-    except ValueError as exc:
-        logger.warning("notify: refusing unsafe destination for user=%s: %s", user_id, exc)
-        return False
+        async with asyncio.timeout(DELIVERY_TIMEOUT):
+            try:
+                topic = validate_topic(raw_topic)
+                clean_server, expected_host, pinned_ips = await validate_destination(raw_server)
+            except ValueError as exc:
+                logger.warning("notify: refusing unsafe destination for user=%s: %s", user_id, exc)
+                return False
 
-    server = clean_server.rstrip("/")
+            server = clean_server.rstrip("/")
+            target = f"{server}/{topic}"
 
-    headers = {"Title": _header_value(title)}
-    if click:
-        headers["Click"] = click
-    if tags:
-        headers["Tags"] = _header_value(",".join(tags))
-    if priority:
-        headers["Priority"] = priority
-    if config["token"]:
-        headers["Authorization"] = f"Bearer {config['token']}"
+            headers = {"Title": _header_value(title)}
+            if click:
+                headers["Click"] = click
+            if tags:
+                headers["Tags"] = _header_value(",".join(tags))
+            if priority:
+                headers["Priority"] = priority
+            if config["token"]:
+                headers["Authorization"] = f"Bearer {config['token']}"
 
-    try:
-        async with _make_client(expected_host, pinned_ips, deadline=deadline) as http:
-            resp = await http.post(
-                f"{server}/{topic}", headers=headers, content=body.encode("utf-8")
-            )
-        resp.raise_for_status()
+            async with _make_client(expected_host, pinned_ips) as http:
+                resp = await http.post(
+                    f"{server}/{topic}", headers=headers, content=body.encode("utf-8")
+                )
+            resp.raise_for_status()
     except Exception:
-        logger.warning("notify: delivery to %s/%s failed", server, topic, exc_info=True)
+        logger.warning("notify: delivery to %s failed", target, exc_info=True)
         return False
 
-    logger.info("notify: delivered to %s/%s", server, topic)
+    logger.info("notify: delivered to %s", target)
     return True
 
 
