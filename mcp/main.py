@@ -13,7 +13,6 @@ import sentry_sdk
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from sentry_sdk.types import DataCollectionUserOptions
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse
 from starlette.types import ASGIApp
@@ -51,27 +50,32 @@ from tools import tokens as token_tools
 
 logger = logging.getLogger(__name__)
 
+
 # ---------------------------------------------------------------------------
 # Sentry
 # ---------------------------------------------------------------------------
-# The SDK collects request data, SQL parameters and local variables by default, and here
-# those hold tokens, authorization codes and emails.
-SENTRY_DATA_COLLECTION: DataCollectionUserOptions = {
-    "user_info": False,
-    "cookies": {"mode": "off"},
-    "http_headers": {"request": {"mode": "off"}},
-    "http_bodies": [],
-    "url_query_params": {"mode": "off"},
-    "database_query_data": False,
-    "stack_frame_variables": False,
-}
-if settings.sentry_dsn:
+def start_sentry() -> None:
+    if not settings.sentry_dsn:
+        return
     sentry_sdk.init(
         dsn=settings.sentry_dsn,
         traces_sample_rate=0.1,
         environment="production",
-        data_collection=SENTRY_DATA_COLLECTION,
+        # The SDK collects request data, SQL parameters and local variables by default, and
+        # here those hold tokens, authorization codes and emails.
+        data_collection={
+            "user_info": False,
+            "cookies": {"mode": "off"},
+            "http_headers": {"request": {"mode": "off"}},
+            "http_bodies": [],
+            "url_query_params": {"mode": "off"},
+            "database_query_data": False,
+            "stack_frame_variables": False,
+        },
     )
+
+
+start_sentry()
 
 if not settings.configured_allowed_email:
     logger.error("ALLOWED_EMAIL is not configured; refusing all sign-ins and tokens")

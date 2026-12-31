@@ -36,13 +36,18 @@ class _Capture(Transport):
 
 @pytest.fixture
 def sentry() -> Iterator[_Capture]:
+    """Sentry as the app starts it, but tracing every request and sending nothing out."""
     capture = _Capture()
-    sentry_sdk.init(
-        dsn="https://public@example.ingest.sentry.io/1",
-        traces_sample_rate=1.0,
-        data_collection=main.SENTRY_DATA_COLLECTION,
-        transport=capture,
-    )
+    init = sentry_sdk.init
+
+    def capturing_init(**options: Any) -> None:
+        init(**{**options, "traces_sample_rate": 1.0, "transport": capture})
+
+    with (
+        patch.object(main.settings, "sentry_dsn", "https://public@example.ingest.sentry.io/1"),
+        patch("main.sentry_sdk.init", capturing_init),
+    ):
+        main.start_sentry()
     yield capture
     sentry_sdk.init()
 
