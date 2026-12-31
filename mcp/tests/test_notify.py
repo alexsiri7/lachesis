@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import socket
+import time
 from unittest.mock import AsyncMock, patch
 
 import httpcore
@@ -290,9 +292,8 @@ async def test_notify_requirement_claims_before_delivering(
         "https://ntfy.example?q=1",
         "https://ntfy.example#frag",
         "https://ntfy.example\\@127.0.0.1",
-        "https://ntfy.example:",
-        "https://ntfy.example/../../admin",
-        "https://ntfy.example/a;b",
+        "https://@ntfy.example",
+        "https://ｎtfy.example",
         "https://ntfy.example/\nHost:evil",
         "https://localhost",
         "https://sub.localhost",
@@ -432,14 +433,124 @@ async def test_send_does_not_follow_redirects(configured: object, httpx_mock: HT
     assert len(httpx_mock.get_requests()) == 1
 
 
-async def test_send_ignores_proxy_environment(
-    configured: object, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+class _FakeStream(httpcore.AsyncNetworkStream):
+    def __init__(self, tls_hostnames: list[str | None]) -> None:
+        self._tls_hostnames = tls_hostnames
+        self._response = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+
+    async def read(
+        self,
+        max_bytes: int,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> bytes:
+        chunk, self._response = self._response[:max_bytes], self._response[max_bytes:]
+        return chunk
+
+    async def write(
+        self,
+        buffer: bytes,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> None:
+        pass
+
+    async def aclose(self) -> None:
+        pass
+
+    async def start_tls(
+        self,
+        ssl_context: object,
+        server_hostname: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> httpcore.AsyncNetworkStream:
+        self._tls_hostnames.append(server_hostname)
+        return self
+
+    def get_extra_info(self, info: str) -> object:
+        return None
+
+
+def _fake_connect_tcp(
+    dialed: list[tuple[str, int]],
+    tls_hostnames: list[str | None],
+) -> object:
+    async def connect_tcp(
+        self: object,
+        host: str,
+        port: int,
+        **_kwargs: object,
+    ) -> httpcore.AsyncNetworkStream:
+        dialed.append((host, port))
+        return _FakeStream(tls_hostnames)
+
+    return connect_tcp
+
+
+async def test_send_dials_pinned_ip_and_ignores_proxy_env(
+    configured: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9999")
-    httpx_mock.add_response()
-    delivered = await notify.send("uid", title="t", body="b")
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(var, "http://127.0.0.1:9999")
+
+    dialed: list[tuple[str, int]] = []
+    tls_hostnames: list[str | None] = []
+
+    with patch.object(
+        httpcore.AnyIOBackend,
+        "connect_tcp",
+        _fake_connect_tcp(dialed, tls_hostnames),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
 
     assert delivered is True
+    assert dialed == [("93.184.216.34", 443)]
+    assert tls_hostnames == ["ntfy.example"]
+
+
+async def test_send_supports_idna2008_host() -> None:
+    config = {"server": "https://faß.example", "topic": "lachesis", "token": ""}
+    resolved_hosts: list[str] = []
+    dialed: list[tuple[str, int]] = []
+    tls_hostnames: list[str | None] = []
+
+    async def fake_getaddrinfo(host: str, port: int) -> list[tuple[object, ...]]:
+        resolved_hosts.append(host)
+        addr = ("93.184.216.34", 443)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", addr)]
+
+    with (
+        patch("notify.db.get_ntfy_config", return_value=config),
+        patch("notify._getaddrinfo", side_effect=fake_getaddrinfo),
+        patch.object(
+            httpcore.AnyIOBackend,
+            "connect_tcp",
+            _fake_connect_tcp(dialed, tls_hostnames),
+        ),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is True
+    assert resolved_hosts == ["xn--fa-hia.example"]
+    assert dialed == [("93.184.216.34", 443)]
+    assert tls_hostnames == ["xn--fa-hia.example"]
+
+
+async def test_send_bounds_dns_resolution_timeout(
+    configured: object, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(notify, "DELIVERY_TIMEOUT", 0.05)
+
+    async def slow_getaddrinfo(host: str, port: int) -> list[tuple[object, ...]]:
+        await asyncio.sleep(5.0)
+        return []
+
+    started = time.monotonic()
+    with patch("notify._getaddrinfo", side_effect=slow_getaddrinfo):
+        delivered = await notify.send("uid", title="t", body="b")
+    elapsed = time.monotonic() - started
+
+    assert delivered is False
+    assert elapsed < 1.0
+    assert httpx_mock.get_requests() == []
 
 
 async def test_pinned_ip_backend_connects_to_validated_ip_only() -> None:
@@ -458,3 +569,37 @@ async def test_pinned_ip_backend_connects_to_validated_ip_only() -> None:
 
     with pytest.raises(httpcore.ConnectError, match="unix sockets"):
         await backend.connect_unix_socket("/var/run/docker.sock")
+
+
+async def test_pinned_ip_backend_falls_back_on_connect_timeout_within_deadline() -> None:
+    backend = notify._PinnedIPBackend(
+        "ntfy.example",
+        ["93.184.216.34", "93.184.216.35"],
+        deadline=time.monotonic() + 4.0,
+    )
+    inner = AsyncMock()
+    inner.connect_tcp = AsyncMock(
+        side_effect=[httpcore.ConnectTimeout("first timed out"), "stream-ok"]
+    )
+    backend._inner = inner
+
+    stream = await backend.connect_tcp("ntfy.example", 443, timeout=10.0)
+    assert stream == "stream-ok"
+    first_timeout = inner.connect_tcp.call_args_list[0].kwargs["timeout"]
+    second_timeout = inner.connect_tcp.call_args_list[1].kwargs["timeout"]
+    assert 0 < first_timeout <= 2.1
+    assert 0 < second_timeout <= 4.0
+
+
+async def test_pinned_ip_backend_stops_when_deadline_expired() -> None:
+    backend = notify._PinnedIPBackend(
+        "ntfy.example",
+        ["93.184.216.34", "93.184.216.35"],
+        deadline=time.monotonic() - 0.1,
+    )
+    inner = AsyncMock()
+    backend._inner = inner
+
+    with pytest.raises(httpcore.ConnectTimeout):
+        await backend.connect_tcp("ntfy.example", 443, timeout=10.0)
+    inner.connect_tcp.assert_not_called()

@@ -1,8 +1,12 @@
 """Best-effort ntfy delivery for account-configured push notifications.
 
-Nothing in Lachesis depends on a notification having been sent: every entry
-point here logs and drops on failure rather than raising into its caller, so a
-missing config or an unreachable ntfy server never blocks a status transition.
+Nothing in Lachesis depends on a notification having been sent: the delivery
+entry points (``send`` and ``notify_requirement``) log and drop on failure
+rather than raising into their caller, so a missing config, refused
+destination, or unreachable ntfy server never blocks a status transition. The
+configuration validators (``validate_topic``, ``validate_destination``, and
+``validate_config``) raise ``ValueError`` so configuration tools can reject
+invalid inputs before storing them.
 """
 
 from __future__ import annotations
@@ -12,10 +16,10 @@ import ipaddress
 import logging
 import re
 import socket
+import time
 from collections.abc import Iterable, Sequence
 from email.header import Header
 from typing import Any, Literal
-from urllib.parse import urlsplit
 
 import httpcore
 import httpx
@@ -26,22 +30,22 @@ from tools.repos import normalize_repo
 logger = logging.getLogger(__name__)
 
 DEFAULT_SERVER = "https://ntfy.sh"
-TOPIC_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+DELIVERY_TIMEOUT = 10.0
+TOPIC_PATTERN = r"[A-Za-z0-9_-]{1,64}"
+TOPIC_RE = re.compile(TOPIC_PATTERN)
 
 Priority = Literal["min", "low", "default", "high", "urgent"]
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
-def validate_topic(topic: str, *, allow_empty: bool = True) -> str:
-    """Validate an ntfy topic against ``[A-Za-z0-9_-]{1,64}`` (or empty when allowed)."""
+def validate_topic(topic: str) -> str:
+    """Validate an ntfy topic against ``TOPIC_PATTERN`` (or empty to clear)."""
     cleaned = topic.strip()
     if not cleaned:
-        if allow_empty:
-            return ""
-        raise ValueError("notification topic must not be empty")
+        return ""
     if not TOPIC_RE.fullmatch(cleaned):
-        raise ValueError("notification topic must match [A-Za-z0-9_-]{1,64}")
+        raise ValueError(f"notification topic must match {TOPIC_PATTERN}")
     return cleaned
 
 
@@ -51,21 +55,14 @@ def _is_public_ip(ip: IPAddress) -> bool:
         ip = ip.ipv4_mapped
     if isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local:
         return False
-    return (
-        ip.is_global
-        and not ip.is_private
-        and not ip.is_loopback
-        and not ip.is_link_local
-        and not ip.is_multicast
-        and not ip.is_unspecified
-        and not ip.is_reserved
-    )
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
 
 
 def _parse_server_url(server: str) -> tuple[str, str, int]:
     """Validate *server* as an ``https://`` URL without credentials, query or fragment.
 
-    Returns ``(cleaned_url, idna_ascii_host, port)``.
+    Uses ``httpx.URL`` so validation and ``httpx`` request dialing share one URL
+    and IDNA2008 parser. Returns ``(cleaned_url, ascii_host, port)``.
     """
     cleaned = server.strip()
     if not cleaned:
@@ -81,41 +78,24 @@ def _parse_server_url(server: str) -> tuple[str, str, int]:
     if cleaned[:8].lower() != "https://":
         raise ValueError("notification server URL must use https://")
 
-    parsed = urlsplit(cleaned)
+    try:
+        parsed = httpx.URL(cleaned)
+        ascii_host = parsed.raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeDecodeError) as exc:
+        raise ValueError(f"invalid notification server URL {cleaned!r}") from exc
+
     if parsed.scheme != "https":
         raise ValueError("notification server URL must use https://")
-    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+    authority = cleaned[8:].split("/", 1)[0]
+    if parsed.userinfo or "@" in authority:
         raise ValueError("notification server URL must not contain credentials")
-    if parsed.netloc.endswith(":"):
-        raise ValueError("notification server URL must not have an empty port")
-
-    hostname = parsed.hostname
-    if not hostname:
+    if not ascii_host:
         raise ValueError("notification server URL must include a host")
-    if "%" in hostname:
-        raise ValueError("notification server host must not contain a zone identifier")
 
     port = parsed.port
     resolved_port = 443 if port is None else port
     if not (1 <= resolved_port <= 65535):
         raise ValueError(f"notification server port out of range: {resolved_port}")
-
-    if ".." in parsed.path.split("/") or ";" in parsed.path:
-        raise ValueError("notification server URL path is invalid")
-
-    bare_host = hostname.rstrip(".").lower()
-    if bare_host == "localhost" or bare_host.endswith(".localhost"):
-        raise ValueError(f"notification server host {hostname!r} is not allowed")
-
-    try:
-        ipaddress.ip_address(hostname)
-    except ValueError:
-        try:
-            ascii_host = hostname.encode("idna").decode("ascii")
-        except UnicodeError as exc:
-            raise ValueError(f"invalid notification server host {hostname!r}") from exc
-    else:
-        ascii_host = hostname
 
     return cleaned, ascii_host, resolved_port
 
@@ -124,7 +104,12 @@ async def _getaddrinfo(host: str, port: int) -> list[tuple[Any, ...]]:
     return await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
 
 
-async def _resolve_public_ips(hostname: str, port: int) -> list[str]:
+async def _resolve_public_ips(
+    hostname: str,
+    port: int,
+    *,
+    deadline: float | None = None,
+) -> list[str]:
     """Resolve *hostname* and verify every address is public.
 
     Refuses the host if any returned record is private, loopback, link-local,
@@ -141,9 +126,13 @@ async def _resolve_public_ips(hostname: str, port: int) -> list[str]:
             raise ValueError(f"notification server address {literal} is not public")
         return [literal.compressed]
 
+    remaining = DELIVERY_TIMEOUT if deadline is None else deadline - time.monotonic()
+    if remaining <= 0:
+        raise ValueError(f"could not resolve notification server host {hostname!r}")
+
     try:
-        infos = await _getaddrinfo(hostname, port)
-    except OSError as exc:
+        infos = await asyncio.wait_for(_getaddrinfo(hostname, port), timeout=remaining)
+    except (OSError, TimeoutError) as exc:
         raise ValueError(f"could not resolve notification server host {hostname!r}") from exc
 
     ips: list[str] = []
@@ -173,17 +162,25 @@ async def _resolve_public_ips(hostname: str, port: int) -> list[str]:
     return ips
 
 
-async def validate_destination(server: str) -> tuple[str, str, list[str]]:
+async def validate_destination(
+    server: str,
+    *,
+    deadline: float | None = None,
+) -> tuple[str, str, list[str]]:
     """Validate *server* as a public ``https://`` destination and return pinned IPs."""
     cleaned, ascii_host, port = _parse_server_url(server)
-    ips = await _resolve_public_ips(ascii_host, port)
+    ips = await _resolve_public_ips(ascii_host, port, deadline=deadline)
     return cleaned, ascii_host, ips
 
 
 async def validate_config(server: str, topic: str) -> tuple[str, str]:
     """Validate a server URL and topic for storage, returning normalized values."""
-    clean_topic = validate_topic(topic, allow_empty=True)
-    clean_server, _, _ = await validate_destination(server)
+    clean_topic = validate_topic(topic)
+    if not clean_topic:
+        # Clearing must succeed without DNS and must never persist an unsafe server.
+        return DEFAULT_SERVER, ""
+    effective_server = server.strip() or DEFAULT_SERVER
+    clean_server, _, _ = await validate_destination(effective_server)
     return clean_server, clean_topic
 
 
@@ -195,9 +192,16 @@ class _PinnedIPBackend(httpcore.AsyncNetworkBackend):
     verifies the TLS certificate against the original hostname.
     """
 
-    def __init__(self, expected_host: str, pinned_ips: list[str]) -> None:
+    def __init__(
+        self,
+        expected_host: str,
+        pinned_ips: list[str],
+        *,
+        deadline: float | None = None,
+    ) -> None:
         self._expected_host = expected_host.lower()
         self._pinned_ips = pinned_ips
+        self._deadline = deadline
         self._inner = httpcore.AnyIOBackend()
 
     async def connect_tcp(
@@ -210,17 +214,33 @@ class _PinnedIPBackend(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         if host.lower() != self._expected_host:
             raise httpcore.ConnectError(f"unexpected destination host {host!r}")
+
+        deadline = self._deadline
+        if deadline is None and timeout is not None:
+            deadline = time.monotonic() + timeout
+
         last_exc: Exception | None = None
-        for ip in self._pinned_ips:
+        remaining_ips = len(self._pinned_ips)
+        for idx, ip in enumerate(self._pinned_ips):
+            attempt_timeout = timeout
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    last_exc = last_exc or httpcore.ConnectTimeout(
+                        f"timed out connecting to {host!r}"
+                    )
+                    break
+                budget = min(remaining, timeout) if timeout is not None else remaining
+                attempt_timeout = budget / (remaining_ips - idx)
             try:
                 return await self._inner.connect_tcp(
                     ip,
                     port,
-                    timeout=timeout,
+                    timeout=attempt_timeout,
                     local_address=local_address,
                     socket_options=socket_options,
                 )
-            except httpcore.ConnectError as exc:
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
                 last_exc = exc
         raise last_exc or httpcore.ConnectError(f"no reachable public IP for {host!r}")
 
@@ -236,16 +256,21 @@ class _PinnedIPBackend(httpcore.AsyncNetworkBackend):
         await self._inner.sleep(seconds)
 
 
-def _make_client(expected_host: str, pinned_ips: list[str]) -> httpx.AsyncClient:
+def _make_client(
+    expected_host: str,
+    pinned_ips: list[str],
+    *,
+    deadline: float | None = None,
+) -> httpx.AsyncClient:
     transport = httpx.AsyncHTTPTransport(trust_env=False)
     transport._pool = httpcore.AsyncConnectionPool(
         ssl_context=httpx.create_ssl_context(trust_env=False),
         max_connections=10,
         keepalive_expiry=5.0,
-        network_backend=_PinnedIPBackend(expected_host, pinned_ips),
+        network_backend=_PinnedIPBackend(expected_host, pinned_ips, deadline=deadline),
     )
     return httpx.AsyncClient(
-        timeout=10.0,
+        timeout=DELIVERY_TIMEOUT,
         follow_redirects=False,
         trust_env=False,
         transport=transport,
@@ -292,9 +317,13 @@ async def send(
 
     raw_server = str(config["server"] or DEFAULT_SERVER)
     raw_topic = str(config["topic"])
+    deadline = time.monotonic() + DELIVERY_TIMEOUT
     try:
-        topic = validate_topic(raw_topic, allow_empty=False)
-        clean_server, expected_host, pinned_ips = await validate_destination(raw_server)
+        topic = validate_topic(raw_topic)
+        clean_server, expected_host, pinned_ips = await validate_destination(
+            raw_server,
+            deadline=deadline,
+        )
     except ValueError as exc:
         logger.warning("notify: refusing unsafe destination for user=%s: %s", user_id, exc)
         return False
@@ -312,18 +341,10 @@ async def send(
         headers["Authorization"] = f"Bearer {config['token']}"
 
     try:
-        async with _make_client(expected_host, pinned_ips) as http:
+        async with _make_client(expected_host, pinned_ips, deadline=deadline) as http:
             resp = await http.post(
                 f"{server}/{topic}", headers=headers, content=body.encode("utf-8")
             )
-        if resp.is_redirect:
-            logger.warning(
-                "notify: delivery to %s/%s refused redirect (%s)",
-                server,
-                topic,
-                resp.status_code,
-            )
-            return False
         resp.raise_for_status()
     except Exception:
         logger.warning("notify: delivery to %s/%s failed", server, topic, exc_info=True)
