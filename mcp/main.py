@@ -14,7 +14,6 @@ import sentry_sdk
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import ValidationError
 from sentry_sdk.integrations.logging import ignore_logger
 from sentry_sdk.scrubber import DEFAULT_DENYLIST, EventScrubber
 from sentry_sdk.types import Event, Hint
@@ -75,55 +74,16 @@ def _is_oauth_url(url: str) -> bool:
     return "/oauth/" in path or "/web/callback" in path
 
 
-def _validation_errors_from_hint(hint: Hint) -> list[ValidationError]:
-    exc_info = hint.get("exc_info")
-    if not isinstance(exc_info, tuple) or len(exc_info) < 2:
-        return []
-    seen: set[int] = set()
-    chain: list[ValidationError] = []
-    cur: BaseException | None = exc_info[1]
-    while cur is not None and id(cur) not in seen:
-        seen.add(id(cur))
-        if isinstance(cur, ValidationError):
-            chain.append(cur)
-        cur = (
-            cur.__cause__
-            if cur.__cause__ is not None
-            else (None if cur.__suppress_context__ else cur.__context__)
-        )
-    chain.reverse()
-    return chain
-
-
-def _format_validation_error(exc: ValidationError) -> str:
-    lines = [f"{exc.error_count()} validation error(s) for {exc.title}"]
-    for err in exc.errors(include_input=False):
-        loc = ".".join(str(part) for part in err["loc"])
-        lines.append(f"{loc}: {err['msg']} [type={err['type']}]")
-    return "\n".join(lines)
-
-
-def _scrub_validation_errors(event: Event, hint: Hint) -> None:
+def _scrub_validation_errors(event: Event) -> None:
     exception = event.get("exception")
     if not isinstance(exception, dict):
         return
     values = exception.get("values")
     if not isinstance(values, list):
         return
-    validation_errors = _validation_errors_from_hint(hint)
     for entry in values:
-        if not isinstance(entry, dict):
-            continue
-        val = entry.get("value")
-        if not isinstance(val, str):
-            continue
-        for exc in validation_errors:
-            raw_exc = str(exc)
-            if raw_exc in val:
-                val = val.replace(raw_exc, _format_validation_error(exc))
-        if "input_value=" in val:
-            val = _VALIDATION_INPUT_RE.sub("", val)
-        entry["value"] = val
+        if isinstance(entry, dict) and isinstance(entry.get("value"), str):
+            entry["value"] = _VALIDATION_INPUT_RE.sub("", entry["value"])
 
 
 def _scrub_sentry_event(event: Event, hint: Hint) -> Event:
@@ -141,7 +101,7 @@ def _scrub_sentry_event(event: Event, hint: Hint) -> Event:
             ref = headers.get("referer")
             if isinstance(ref, str) and _is_oauth_url(ref):
                 headers["referer"] = ref.partition("?")[0].partition("#")[0]
-    _scrub_validation_errors(event, hint)
+    _scrub_validation_errors(event)
     return event
 
 
