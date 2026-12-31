@@ -9,3 +9,20 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  - package-ecosystem: "docker"
+    directory: "/mcp"
+    schedule:
+      interval: "weekly"
+    ignore:
+      # .python-version pins Python 3.12; keep 3.12-slim and only refresh its digest.
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
