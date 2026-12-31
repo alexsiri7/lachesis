@@ -92,9 +92,12 @@ def _host_from_base_url(base_url: str) -> str | None:
         return None
     try:
         parsed = httpx.URL(raw)
+        if parsed.scheme:
+            # httpx.URL normalizes default ports against the input scheme before lowercasing it.
+            parsed = parsed.copy_with(scheme=parsed.scheme)
     except httpx.InvalidURL:
         return None
-    if not parsed.host:
+    if not parsed.raw_host:
         return None
     return parsed.netloc.decode("ascii")
 

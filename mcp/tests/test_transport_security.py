@@ -28,16 +28,26 @@ _MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
     [
         ("https://lachesis.interstellarai.net", "lachesis.interstellarai.net"),
         ("https://lachesis.interstellarai.net:443", "lachesis.interstellarai.net"),
+        ("HTTPS://lachesis.interstellarai.net:443", "lachesis.interstellarai.net"),
+        ("Https://lachesis.interstellarai.net:443", "lachesis.interstellarai.net"),
         ("http://lachesis.interstellarai.net:80", "lachesis.interstellarai.net"),
+        ("HTTP://lachesis.interstellarai.net:80", "lachesis.interstellarai.net"),
         ("https://lachesis.interstellarai.net/some/path", "lachesis.interstellarai.net"),
         ("https://Lachesis.Example.com", "lachesis.example.com"),
         ("https://bücher.example", "xn--bcher-kva.example"),
         ("https://bücher.example:443", "xn--bcher-kva.example"),
         ("https://bücher.example:8443", "xn--bcher-kva.example:8443"),
+        ("https://xn--i-7iq.ws", "xn--i-7iq.ws"),
+        ("https://xn--n3h.example", "xn--n3h.example"),
+        ("https://XN--n3h.example", "xn--n3h.example"),
+        ("https://xn--a.example", "xn--a.example"),
+        ("https://xn--.example", "xn--.example"),
+        ("HTTPS://xn--i-7iq.ws:443", "xn--i-7iq.ws"),
         ("http://127.0.0.1:54321", "127.0.0.1:54321"),
         ("http://localhost:8000", "localhost:8000"),
         ("http://[::1]:8000", "[::1]:8000"),
         ("https://[::1]:443", "[::1]"),
+        ("HTTPS://[::1]:443", "[::1]"),
         ("  https://user:pass@lachesis.example.com:8443/  ", "lachesis.example.com:8443"),
     ],
 )
@@ -132,17 +142,28 @@ def test_mcp_endpoint_refuses_all_hosts_when_both_settings_empty() -> None:
 
 
 @pytest.mark.parametrize(
-    "base_url",
+    ("base_url", "host_header"),
     [
-        "https://lachesis.example.com:443",
-        "http://lachesis.example.com:80",
-        "https://bücher.example",
+        ("https://lachesis.example.com:443", "lachesis.example.com"),
+        ("HTTPS://lachesis.example.com:443", "lachesis.example.com"),
+        ("Https://lachesis.example.com:443", "lachesis.example.com"),
+        ("http://lachesis.example.com:80", "lachesis.example.com"),
+        ("HTTP://lachesis.example.com:80", "lachesis.example.com"),
+        ("https://bücher.example", "xn--bcher-kva.example"),
+        ("https://xn--i-7iq.ws", "xn--i-7iq.ws"),
+        ("https://xn--.example", "xn--.example"),
     ],
 )
-def test_mcp_endpoint_accepts_default_port_and_idna_base_urls(base_url: str) -> None:
+def test_mcp_endpoint_accepts_default_port_and_idna_base_urls(
+    base_url: str, host_header: str
+) -> None:
     ts = main._build_transport_security("", base_url)
     server = FastMCP("test", stateless_http=True, json_response=True, transport_security=ts)
-    with TestClient(server.streamable_http_app(), base_url=base_url) as client:
-        resp = client.post("/mcp", json=_INIT_PAYLOAD, headers=_MCP_HEADERS)
+    with TestClient(server.streamable_http_app()) as client:
+        resp = client.post(
+            "/mcp",
+            json=_INIT_PAYLOAD,
+            headers={**_MCP_HEADERS, "Host": host_header},
+        )
 
     assert resp.status_code == 200
