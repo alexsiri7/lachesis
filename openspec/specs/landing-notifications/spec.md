@@ -73,3 +73,13 @@ The notification topic, server (defaulting to https://ntfy.sh) and optional acce
 - GIVEN no topic is configured
 - WHEN a unit of work lands
 - THEN nothing is sent and Lachesis behaves as if the feature did not exist
+
+### Requirement: Work that landed earlier is not announced
+
+When notifications are first configured, the system SHALL announce only units of work that land after that moment. Changing the settings later SHALL NOT move it.
+
+#### Scenario: Notifications configured after a landing
+- GIVEN a unit of work that landed before notifications were ever configured
+- WHEN notifications are configured and that work is read again
+- THEN no notification is sent for it
+- AND a unit of work that lands afterwards is announced, even if the notification settings are changed before it is read

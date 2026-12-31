@@ -7,6 +7,7 @@ read that brings those facts in.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import UTC, datetime
 from typing import Any
@@ -275,3 +276,59 @@ async def test_no_topic_configured(lachesis: Lachesis) -> None:
 
     assert requirement["derived"]["status"] == "done"
     assert _sent(lachesis) == []
+
+
+@scenario("landing-notifications", "Notifications configured after a landing")
+async def test_notifications_configured_after_a_landing(lachesis: Lachesis) -> None:
+    await _register(lachesis)
+    second_path = "requirements/027-widget-exports.md"
+    first_content = (
+        "---\nid: '026'\ntitle: Widget counts\nstatus: in-progress\n---\n\n"
+        f"## What\n\n{CAPABILITY}\n\n## Issues\n\n- #11\n"
+    )
+    second_content = (
+        "---\nid: '027'\ntitle: Widget exports\nstatus: in-progress\n---\n\n"
+        "## What\n\nWidgets can be exported.\n\n## Issues\n\n- #12\n"
+    )
+    github = lachesis.github
+    github.on(
+        "GET",
+        f"/repos/{REPO}/contents/requirements",
+        json=[
+            {"type": "file", "name": "026-widget-counts.md", "path": REQUIREMENT_PATH},
+            {"type": "file", "name": "027-widget-exports.md", "path": second_path},
+        ],
+    )
+    for path, content in ((REQUIREMENT_PATH, first_content), (second_path, second_content)):
+        github.on(
+            "GET",
+            f"/repos/{REPO}/contents/{path}",
+            json={
+                "type": "file",
+                "path": path,
+                "sha": f"sha-{path}",
+                "encoding": "base64",
+                "content": base64.b64encode(content.encode()).decode(),
+            },
+        )
+    github.on("GET", f"/repos/{REPO}/pulls", json=[])
+    merged_before = _merged(11)
+    _issues(lachesis, merged_before, _open(12))
+    await _list(lachesis)
+
+    await _configure_notifications(lachesis)
+    await _list(lachesis)
+    assert _sent(lachesis) == []
+
+    await asyncio.sleep(0.05)
+    merged_between = _merged(12)
+    await asyncio.sleep(0.05)
+    reconfigured = await lachesis.call_tool("set_ntfy_config", {"topic": "lachesis-updated"})
+    assert not reconfigured.is_error, reconfigured.text
+
+    _issues(lachesis, merged_before, merged_between)
+    await _list(lachesis)
+
+    [notification] = _sent(lachesis)
+    assert "Widget exports" in notification.title
+    assert notification.topic == "lachesis-updated"

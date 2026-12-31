@@ -80,6 +80,38 @@ async def test_answer_recorded(lachesis: Lachesis) -> None:
     ]
 
 
+@scenario("events", "Run reported")
+async def test_run_reported(lachesis: Lachesis) -> None:
+    await _register(lachesis)
+    cursor = (await _events_after(lachesis, 0))["cursor"]
+
+    usage = await lachesis.call_tool(
+        "report_usage",
+        {
+            "repo": REPO,
+            "issue": ISSUE,
+            "model": "claude-sonnet-4-6",
+            "kind": "implementation",
+            "tokens_in": 100,
+            "tokens_out": 50,
+            "cost_usd": 0.05,
+        },
+    )
+    assert not usage.is_error, usage.text
+
+    outcome = await lachesis.call_tool(
+        "report_run_outcome",
+        {"repo": REPO, "issue": ISSUE, "kind": "implementation", "outcome": "rework"},
+    )
+    assert not outcome.is_error, outcome.text
+
+    events = (await _events_after(lachesis, cursor))["events"]
+    assert [(event["kind"], event["subject"], event["repo_name"]) for event in events] == [
+        ("usage_reported", str(usage.json()["id"]), REPO),
+        ("run_outcome_reported", str(outcome.json()["id"]), REPO),
+    ]
+
+
 @scenario("events", "Catching up")
 async def test_catching_up(lachesis: Lachesis) -> None:
     await _register(lachesis)

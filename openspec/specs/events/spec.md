@@ -8,12 +8,17 @@ Every change to the factory's records leaves an event, so agents and views can r
 
 ### Requirement: Changes are recorded
 
-The system SHALL record an event, with its time, kind, subject and repository, whenever a question is asked or answered, a note is added, or a milestone is created, started, dropped, changes state, or gains or loses a spec change.
+The system SHALL record an event, with its time, kind, subject and repository, whenever a question is asked or answered, a note is added, a run's usage or outcome is reported, or a milestone is created, started, dropped, changes state, or gains or loses a spec change.
 
 #### Scenario: Answer recorded
 - GIVEN an open question
 - WHEN it is answered
 - THEN an event of kind question answered names the question and its repository
+
+#### Scenario: Run reported
+- GIVEN a registered repository
+- WHEN a run's usage on an issue is reported, and then that it needed rework
+- THEN an event of kind usage reported and one of kind run outcome reported are recorded, each naming the report and the repository
 
 ### Requirement: Events can be followed
 

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from harness import Lachesis, scenario
 
 
@@ -16,7 +14,14 @@ async def _create(lachesis: Lachesis, name: str) -> str:
 
 
 def _as(lachesis: Lachesis, token: str) -> Lachesis:
-    return Lachesis(lachesis.base_url, token, lachesis.github, lachesis.ntfy)
+    return Lachesis(
+        lachesis.base_url,
+        token,
+        lachesis.github,
+        lachesis.ntfy,
+        lachesis.google,
+        lachesis.database,
+    )
 
 
 @scenario("access", "A script reports with its token")

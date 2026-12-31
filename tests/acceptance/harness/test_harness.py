@@ -21,6 +21,14 @@ async def test_each_test_starts_with_nothing_registered(lachesis: Lachesis) -> N
     assert (await lachesis.call_tool("list_repos")).json() == []
 
 
+def test_changing_google_account_resets_before_the_next_test(lachesis: Lachesis) -> None:
+    lachesis.google.email = "other@example.com"
+
+
+def test_each_test_starts_with_the_authors_google_account(lachesis: Lachesis) -> None:
+    assert lachesis.google.email == "acceptance@example.com"
+
+
 async def test_github_is_the_stub(lachesis: Lachesis) -> None:
     await lachesis.call_tool("register_repo", {"repo": "owner/repo"})
     lachesis.github.on(

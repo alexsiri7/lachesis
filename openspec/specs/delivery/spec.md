@@ -65,3 +65,41 @@ Every CI run on the default branch SHALL publish, for each scenario, whether its
 - GIVEN a merge to the default branch
 - WHEN its CI run completes
 - THEN the result of every scenario is published for that commit
+
+### Requirement: Changes vetted only by screening get an extra check
+
+When a pull request closes an issue that automated screening approved and the author did not, CI SHALL fail if the change touches a protected path, adds a dependency, or adds code or migration statements on the denylist, and SHALL name each problem found. For any other pull request the check SHALL pass.
+
+#### Scenario: Screened change adds a dependency
+- GIVEN a pull request closing an issue only automated screening approved
+- WHEN it adds a dependency and CI runs
+- THEN the check fails and names the dependency
+
+#### Scenario: Screened change touches a protected path
+- GIVEN a pull request closing an issue only automated screening approved
+- WHEN it changes a CI workflow and CI runs
+- THEN the check fails and names the file
+
+#### Scenario: Screened change runs a process
+- GIVEN a pull request closing an issue only automated screening approved
+- WHEN it adds code that starts a process and CI runs
+- THEN the check fails and names the file
+
+#### Scenario: Author approved the issue
+- GIVEN a pull request closing an issue the author approved
+- WHEN it changes a CI workflow and CI runs
+- THEN the check passes
+
+### Requirement: Dependencies are audited for known vulnerabilities
+
+The locked runtime dependencies SHALL be checked against known vulnerabilities every day, on every push to the default branch, and on every pull request that changes them. The check SHALL fail and name the package when one is found.
+
+#### Scenario: Vulnerability disclosed overnight
+- GIVEN a locked dependency that has since been found vulnerable
+- WHEN the daily audit runs
+- THEN it fails and names the dependency
+
+#### Scenario: Pull request changes the lock file
+- GIVEN a pull request that changes the locked dependencies
+- WHEN CI runs
+- THEN the dependency audit runs on it

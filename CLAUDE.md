@@ -76,7 +76,7 @@ uv.lock              Locked, hash-checked dependency graph for `lachesis-mcp`
 .python-version      Pins Python 3.12 for `uv`
 proved/             The two rules written and proved in Rattle, with how to change them
 tests/acceptance/   One acceptance test per spec scenario (see "Acceptance tests" below)
-  harness/         The only route into the app: MCP over HTTP, GitHub and ntfy stubbed, a disposable Postgres
+  harness/         The only route into the app: MCP over HTTP, GitHub, Google and ntfy stubbed, a disposable Postgres, second-app isolation and the plan-usage runner
   coverage.yml     `enforce:` turns scenario-coverage gaps from a report into a failure
 plugins/plan-usage/ Claude Code plugin for budgeted accounts: usage tool, status line, budget guard, plan-usage.json for fuel reporting (this repo is its marketplace: .claude-plugin/marketplace.json)
 ci/                Delivery checks run by .github/workflows/delivery.yml and ci.yml, with their unit tests
@@ -125,8 +125,10 @@ Every `#### Scenario:` in `openspec/specs/` gets exactly one test under
 `harness`. A test the code does not yet satisfy carries
 `@pytest.mark.xfail(strict=True, reason="spec change #N")`; once it passes, the marker must go.
 Tests use only `harness` (the `lachesis` fixture calls MCP tools; `lachesis.github` stubs
-GitHub; `lachesis.ntfy` records push notifications; `lachesis.restart()` restarts the app) and
-never import from `mcp/`.
+GitHub; `lachesis.google` stubs Google sign-in; `lachesis.ntfy` records push notifications;
+`lachesis.restart()` restarts the app; `second_app` runs a second copy of the app with its own
+environment; `run_plan_usage` runs the plan-usage plugin) and never import from `mcp/`.
+Running the suite requires `node` (22.18 or later) and `uv` on `PATH`.
 Implementation pull requests may only remove xfail markers from these tests; spec changes and
 `acceptance-tests` issues may change them.
 
