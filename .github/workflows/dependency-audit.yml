@@ -9,6 +9,7 @@ on:
     paths:
       - "uv.lock"
       - "**/pyproject.toml"
+      - "mcp/Dockerfile"
       - ".github/workflows/dependency-audit.yml"
   push:
     branches: [main]
@@ -31,7 +32,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        run: pip install uv==0.14.0
+        run: pip install "uv==$(sed -n 's|^FROM ghcr\.io/astral-sh/uv:\([^@ ]*\).*|\1|p' mcp/Dockerfile)"
 
       - name: Audit locked runtime dependencies
         run: uv audit --preview-features audit-command --locked --no-dev

@@ -1,0 +1,16 @@
+# Deny-by-default build context: allow only what mcp/Dockerfile copies.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!mcp
+
+# Never bake local secrets, tests, caches, or virtualenvs into the image.
+**/.env*
+mcp/tests
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.venv

@@ -1,10 +1,12 @@
 # Build with: docker build -f mcp/Dockerfile -t lachesis-mcp .
 # (Build context must be the repo root.)
-FROM python:3.12-slim
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
+
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 
 WORKDIR /app
 
-COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /usr/local/bin/uv
+COPY --from=uv /uv /usr/local/bin/uv
 
 # Install exactly what uv.lock pins, checking hashes. --locked fails the build
 # if a pyproject.toml has drifted from the lock.

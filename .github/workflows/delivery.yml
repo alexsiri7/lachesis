@@ -23,7 +23,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        run: pip install uv==0.14.0
+        run: pip install "uv==$(sed -n 's|^FROM ghcr\.io/astral-sh/uv:\([^@ ]*\).*|\1|p' mcp/Dockerfile)"
 
       - name: Every scenario has exactly one acceptance test
         run: uv run --locked --package lachesis-mcp --no-dev python ci/scenario_coverage.py
