@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   validate:
     name: spec-validate
@@ -13,7 +16,12 @@ jobs:
     env:
       OPENSPEC_TELEMETRY: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Pinned by ci/openspec/package-lock.json; Dependabot proposes each new release.
+      # When one fails here, fix the specs rather than hold the version back.
+      - name: Install OpenSpec
+        run: npm ci --prefix ci/openspec --ignore-scripts
 
       - name: openspec validate
-        run: npx -y @fission-ai/openspec@latest validate --specs --strict
+        run: ci/openspec/node_modules/.bin/openspec validate --specs --strict
