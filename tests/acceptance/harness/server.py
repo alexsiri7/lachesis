@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -15,19 +16,24 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 
+import httpx
 import respx
 import sqlalchemy
 import uvicorn
 
 from harness.github import FakeGitHub
+from harness.google import FakeGoogle
 from harness.ntfy import FakeNtfy
 
 APP_DIR = Path(__file__).resolve().parents[3] / "mcp"
 
 # Every table in it is emptied before each test, so never point it at a database you keep.
 DATABASE_URL_VAR = "ACCEPTANCE_DATABASE_URL"
+
+UNREACHABLE_DATABASE = "postgresql://postgres@127.0.0.1:1/none"
 
 USER_ID = "acceptance-user"
 USER_EMAIL = "acceptance@example.com"
@@ -50,6 +56,7 @@ class RunningApp:
     token: str
     github: FakeGitHub
     ntfy: FakeNtfy
+    google: FakeGoogle
     database: Database
     restart: Callable[[], None]
 
@@ -74,6 +81,14 @@ class Database:
             # The append-only tables refuse TRUNCATE by trigger; replica mode skips triggers.
             conn.execute(sqlalchemy.text("SET LOCAL session_replication_role = replica"))
             conn.execute(sqlalchemy.text(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"))
+
+    def age_refresh_tokens(self, by: timedelta) -> None:
+        """Make every refresh token look issued *by* longer ago than it was."""
+        with self._engine.begin() as conn:
+            conn.execute(
+                sqlalchemy.text("UPDATE lachesis_refresh_tokens SET created_at = created_at - :by"),
+                {"by": by},
+            )
 
     def dispose(self) -> None:
         self._engine.dispose()
@@ -138,6 +153,7 @@ def run_app() -> Iterator[RunningApp]:
 
         github = FakeGitHub()
         ntfy = FakeNtfy()
+        google = FakeGoogle(APP_ENV["GOOGLE_CLIENT_ID"], USER_ID, USER_EMAIL)
         database = Database(url)
         user = db.upsert_user(USER_ID, USER_EMAIL)
         token = oauth.create_jwt(USER_ID, USER_EMAIL, str(user["id"]))
@@ -148,6 +164,7 @@ def run_app() -> Iterator[RunningApp]:
             router.route(host="127.0.0.1").pass_through()
             router.route(host="api.github.com").mock(side_effect=github.handle)
             router.route(host="ntfy.sh").mock(side_effect=ntfy.handle)
+            router.route(host="oauth2.googleapis.com").mock(side_effect=google.handle)
             serving = stack.enter_context(ExitStack())
             serving.enter_context(_serve(sock))
 
@@ -157,4 +174,75 @@ def run_app() -> Iterator[RunningApp]:
                 _forget_app_modules()
                 serving.enter_context(_serve(sock))
 
-            yield RunningApp(base_url, token, github, ntfy, database, restart)
+            yield RunningApp(base_url, token, github, ntfy, google, database, restart)
+
+
+@contextmanager
+def issuing_as_of(ago: timedelta) -> Iterator[None]:
+    """Date what the app's sign-in code issues inside the block *ago* in the past."""
+    oauth = importlib.import_module("oauth")
+
+    class Earlier(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return datetime.now(tz) - ago
+
+    present = oauth.datetime
+    oauth.datetime = Earlier
+    try:
+        yield
+    finally:
+        oauth.datetime = present
+
+
+@contextmanager
+def second_app(directory: Path, env: dict[str, str], *, rules: bool = True) -> Iterator[str]:
+    """Run a copy of the app in its own process, configured by *env*, with no database."""
+    app = directory / "mcp"
+    shutil.copytree(
+        APP_DIR, app, ignore=shutil.ignore_patterns("tests", "__pycache__", ".env*", ".venv")
+    )
+    if not rules:
+        (app / "bin" / "rules").write_bytes(b"not the proved program")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    base_url = f"http://127.0.0.1:{port}"
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--port",
+            str(port),
+            "--log-level",
+            "warning",
+        ],
+        cwd=app,
+        env={
+            **os.environ,
+            **APP_ENV,
+            "DATABASE_URL": UNREACHABLE_DATABASE,
+            "MCP_BASE_URL": base_url,
+            **env,
+        },
+    )
+    try:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                httpx.get(f"{base_url}/ping", timeout=5)
+                break
+            except httpx.TransportError:
+                if process.poll() is not None or time.monotonic() > deadline:
+                    raise RuntimeError("the second app did not start") from None
+                time.sleep(0.05)
+        yield base_url
+    finally:
+        process.terminate()
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(5)

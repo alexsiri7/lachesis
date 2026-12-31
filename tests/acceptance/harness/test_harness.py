@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from harness import FakeGitHub, FakeNtfy, Lachesis, find_matching, scenario
+from harness import FakeGitHub, FakeGoogle, FakeNtfy, Lachesis, find_matching, scenario
 from harness.github import NOT_FOUND
 
 
@@ -19,6 +19,31 @@ async def test_tools_are_called_over_the_protocol(lachesis: Lachesis) -> None:
 
 async def test_each_test_starts_with_nothing_registered(lachesis: Lachesis) -> None:
     assert (await lachesis.call_tool("list_repos")).json() == []
+
+
+def test_changing_google_account_resets_before_the_next_test(lachesis: Lachesis) -> None:
+    assert lachesis.google is not None
+    lachesis.google.email = "other@example.com"
+
+
+def test_each_test_starts_with_the_authors_google_account(lachesis: Lachesis) -> None:
+    assert lachesis.google is not None
+    assert lachesis.google.email == "acceptance@example.com"
+
+
+def test_fake_google_reset_restores_the_author_account() -> None:
+    google = FakeGoogle("client-id", "author-sub", "author@example.com")
+    google.email = "other@example.com"
+    google.sub = "other-sub"
+    google.email_verified = False
+
+    google.reset()
+
+    assert (google.email, google.sub, google.email_verified) == (
+        "author@example.com",
+        "author-sub",
+        True,
+    )
 
 
 async def test_github_is_the_stub(lachesis: Lachesis) -> None:

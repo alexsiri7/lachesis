@@ -26,8 +26,17 @@ def _app() -> Iterator[RunningApp]:
 def lachesis(_app: RunningApp) -> Lachesis:
     _app.github.reset()
     _app.ntfy.reset()
+    _app.google.reset()
     _app.database.reset()
-    return Lachesis(_app.base_url, _app.token, _app.github, _app.ntfy, _app.restart)
+    return Lachesis(
+        _app.base_url,
+        _app.token,
+        _app.github,
+        _app.ntfy,
+        _app.restart,
+        _app.google,
+        _app.database,
+    )
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

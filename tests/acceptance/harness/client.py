@@ -15,6 +15,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
 
 from harness.github import FakeGitHub
+from harness.google import FakeGoogle
 from harness.ntfy import FakeNtfy
 
 
@@ -35,12 +36,20 @@ class Lachesis:
         github: FakeGitHub,
         ntfy: FakeNtfy,
         restart: Callable[[], None] | None = None,
+        google: FakeGoogle | None = None,
+        database: Any = None,
     ) -> None:
         self.base_url = base_url
         self.github = github
         self.ntfy = ntfy
+        self.google = google
+        self.database = database
         self._token = token
         self._restart = restart
+
+    @property
+    def token(self) -> str:
+        return self._token
 
     async def restart(self) -> None:
         """Restart the server: nothing the app held in memory survives, the database does."""
