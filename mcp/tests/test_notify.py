@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from unittest.mock import patch
+import socket
+import time
+from unittest.mock import AsyncMock, patch
 
+import httpcore
 import httpx
 import pytest
 from pytest_httpx import HTTPXMock
@@ -267,3 +271,356 @@ async def test_notify_requirement_claims_before_delivering(
 
     assert delivered is False
     claim.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# destination and topic validation (SEC-012)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_server",
+    [
+        "http://ntfy.example",
+        "http://127.0.0.1:8080",
+        "ftp://ntfy.example",
+        "file:///etc/passwd",
+        "//ntfy.example",
+        "ntfy.example",
+        "https://user:pass@ntfy.example",
+        "https://user:s3cret/x@ntfy.example",
+        "https://user:1234567/x@ntfy.example",
+        "https://user:s3cret@host:abc",
+        "https://ntfy.example:0",
+        "https://ntfy.example@127.0.0.1",
+        "https://ntfy.example?q=1",
+        "https://ntfy.example#frag",
+        "https://ntfy.example\\@127.0.0.1",
+        "https://ｎtfy.example",
+        "https://ntfy.example/\nHost:evil",
+        "https://localhost",
+        "https://sub.localhost",
+        "https://localhost.",
+        "https://127.0.0.1",
+        "https://127.255.255.254",
+        "https://10.0.0.1",
+        "https://172.16.0.1",
+        "https://192.168.1.1",
+        "https://169.254.169.254",
+        "https://100.64.0.1",
+        "https://0.0.0.0",
+        "https://224.0.0.1",
+        "https://[::1]",
+        "https://[::]",
+        "https://[fe80::1]",
+        "https://[fe80::1%25eth0]",
+        "https://[fc00::1]",
+        "https://[fd12:3456::1]",
+        "https://[fec0::1]",
+        "https://[64:ff9b::a9fe:a9fe]",
+        "https://[64:ff9b::a00:1]",
+        "https://[::ffff:127.0.0.1]",
+        "https://[::ffff:169.254.169.254]",
+        "https://[::ffff:10.0.0.1]",
+        "https://127.1",
+        "https://0x7f000001",
+        "https://2130706433",
+    ],
+)
+async def test_send_refuses_unsafe_stored_server(
+    bad_server: str, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Pre-existing or invalid stored server URLs must never produce an outbound request."""
+    config = {"server": bad_server, "topic": "lachesis", "token": "tk_secret"}
+    with patch("notify.db.get_ntfy_config", return_value=config):
+        with caplog.at_level(logging.WARNING, logger="notify"):
+            delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert httpx_mock.get_requests() == []
+    assert "refusing unsafe destination" in caplog.text
+    assert "tk_secret" not in caplog.text
+    assert "s3cret" not in caplog.text
+    assert "1234567" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "bad_topic",
+    [
+        "foo/bar",
+        "../admin",
+        "topic?x=1",
+        "topic#frag",
+        "has space",
+        "non_ascii_é",
+        "a" * 65,
+    ],
+)
+async def test_send_refuses_invalid_stored_topic(
+    bad_topic: str, httpx_mock: HTTPXMock, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = {"server": "https://ntfy.example", "topic": bad_topic, "token": ""}
+    with patch("notify.db.get_ntfy_config", return_value=config):
+        with caplog.at_level(logging.WARNING, logger="notify"):
+            delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert httpx_mock.get_requests() == []
+    assert "refusing unsafe destination" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "resolved_ips",
+    [
+        ["127.0.0.1"],
+        ["10.0.0.5"],
+        ["169.254.169.254"],
+        ["100.64.0.1"],
+        ["::1"],
+        ["fe80::1"],
+        ["64:ff9b::a9fe:a9fe"],
+        ["::ffff:127.0.0.1"],
+        ["93.184.216.34", "127.0.0.1"],
+    ],
+)
+async def test_send_refuses_host_resolving_to_non_public_ip(
+    resolved_ips: list[str], httpx_mock: HTTPXMock
+) -> None:
+    """Any non-public IP in the DNS answer rejects the whole destination."""
+    infos = [
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, 443))
+        for ip in resolved_ips
+    ]
+    config = {"server": "https://rebind.example", "topic": "lachesis", "token": ""}
+    with (
+        patch("notify.db.get_ntfy_config", return_value=config),
+        patch("notify._getaddrinfo", new=AsyncMock(return_value=infos)),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert httpx_mock.get_requests() == []
+
+
+async def test_send_refuses_unresolvable_host(httpx_mock: HTTPXMock) -> None:
+    config = {"server": "https://missing.example", "topic": "lachesis", "token": ""}
+    with (
+        patch("notify.db.get_ntfy_config", return_value=config),
+        patch("notify._getaddrinfo", new=AsyncMock(side_effect=socket.gaierror("NXDOMAIN"))),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize(
+    "public_server,expected_url",
+    [
+        ("https://1.1.1.1", "https://1.1.1.1/lachesis"),
+        ("https://[2606:4700:4700::1111]:8443", "https://[2606:4700:4700::1111]:8443/lachesis"),
+    ],
+)
+async def test_send_allows_public_ip_literals(
+    public_server: str, expected_url: str, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response()
+    config = {"server": public_server, "topic": "lachesis", "token": ""}
+    with patch("notify.db.get_ntfy_config", return_value=config):
+        delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is True
+    assert str(httpx_mock.get_requests()[0].url) == expected_url
+
+
+async def test_send_does_not_follow_redirects(configured: object, httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(status_code=302, headers={"Location": "http://127.0.0.1/secret"})
+    delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is False
+    assert len(httpx_mock.get_requests()) == 1
+
+
+class _FakeStream(httpcore.AsyncNetworkStream):
+    def __init__(self, tls_hostnames: list[str | None]) -> None:
+        self._tls_hostnames = tls_hostnames
+        self._response = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+
+    async def read(
+        self,
+        max_bytes: int,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> bytes:
+        chunk, self._response = self._response[:max_bytes], self._response[max_bytes:]
+        return chunk
+
+    async def write(
+        self,
+        buffer: bytes,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> None:
+        pass
+
+    async def aclose(self) -> None:
+        pass
+
+    async def start_tls(
+        self,
+        ssl_context: object,
+        server_hostname: str | None = None,
+        timeout: float | None = None,  # noqa: ASYNC109
+    ) -> httpcore.AsyncNetworkStream:
+        self._tls_hostnames.append(server_hostname)
+        return self
+
+    def get_extra_info(self, info: str) -> object:
+        return None
+
+
+def _fake_connect_tcp(
+    dialed: list[tuple[str, int]],
+    tls_hostnames: list[str | None],
+) -> object:
+    async def connect_tcp(
+        self: object,
+        host: str,
+        port: int,
+        **_kwargs: object,
+    ) -> httpcore.AsyncNetworkStream:
+        dialed.append((host, port))
+        return _FakeStream(tls_hostnames)
+
+    return connect_tcp
+
+
+async def test_send_dials_pinned_ip_and_ignores_proxy_env(
+    configured: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for var in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(var, "http://127.0.0.1:9999")
+
+    dialed: list[tuple[str, int]] = []
+    tls_hostnames: list[str | None] = []
+
+    with patch.object(
+        httpcore.AnyIOBackend,
+        "connect_tcp",
+        _fake_connect_tcp(dialed, tls_hostnames),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is True
+    assert dialed == [("93.184.216.34", 443)]
+    assert tls_hostnames == ["ntfy.example"]
+
+
+async def test_send_supports_idna2008_host() -> None:
+    config = {"server": "https://faß.example", "topic": "lachesis", "token": ""}
+    resolved_hosts: list[str] = []
+    dialed: list[tuple[str, int]] = []
+    tls_hostnames: list[str | None] = []
+
+    async def fake_getaddrinfo(host: str, port: int) -> list[tuple[object, ...]]:
+        resolved_hosts.append(host)
+        addr = ("93.184.216.34", 443)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", addr)]
+
+    with (
+        patch("notify.db.get_ntfy_config", return_value=config),
+        patch("notify._getaddrinfo", side_effect=fake_getaddrinfo),
+        patch.object(
+            httpcore.AnyIOBackend,
+            "connect_tcp",
+            _fake_connect_tcp(dialed, tls_hostnames),
+        ),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
+
+    assert delivered is True
+    assert resolved_hosts == ["xn--fa-hia.example"]
+    assert dialed == [("93.184.216.34", 443)]
+    assert tls_hostnames == ["xn--fa-hia.example"]
+
+
+async def test_send_bounds_dns_resolution_timeout(
+    configured: object, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(notify, "DELIVERY_TIMEOUT", 0.05)
+
+    async def slow_getaddrinfo(host: str, port: int) -> list[tuple[object, ...]]:
+        await asyncio.sleep(5.0)
+        return []
+
+    started = time.monotonic()
+    with patch("notify._getaddrinfo", side_effect=slow_getaddrinfo):
+        delivered = await notify.send("uid", title="t", body="b")
+    elapsed = time.monotonic() - started
+
+    assert delivered is False
+    assert elapsed < 1.0
+    assert httpx_mock.get_requests() == []
+
+
+async def test_send_bounds_total_delivery_timeout(
+    configured: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(notify, "DELIVERY_TIMEOUT", 0.06)
+
+    async def slow_getaddrinfo(host: str, port: int) -> list[tuple[object, ...]]:
+        await asyncio.sleep(0.04)
+        addr = ("93.184.216.34", port)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", addr)]
+
+    async def slow_connect_tcp(
+        self: object,
+        host: str,
+        port: int,
+        **_kwargs: object,
+    ) -> httpcore.AsyncNetworkStream:
+        await asyncio.sleep(0.04)
+        return _FakeStream([])
+
+    started = time.monotonic()
+    with (
+        patch("notify._getaddrinfo", side_effect=slow_getaddrinfo),
+        patch.object(httpcore.AnyIOBackend, "connect_tcp", slow_connect_tcp),
+    ):
+        delivered = await notify.send("uid", title="t", body="b")
+    elapsed = time.monotonic() - started
+
+    assert delivered is False
+    assert elapsed < 1.0
+
+
+async def test_pinned_ip_backend_connects_to_validated_ip_only() -> None:
+    backend = notify._PinnedIPBackend("ntfy.example", ["93.184.216.34", "93.184.216.35"])
+    inner = AsyncMock()
+    inner.connect_tcp = AsyncMock(side_effect=[httpcore.ConnectError("first down"), "stream-ok"])
+    backend._inner = inner
+
+    stream = await backend.connect_tcp("NTFY.EXAMPLE", 443, timeout=5.0)
+    assert stream == "stream-ok"
+    assert inner.connect_tcp.call_args_list[0].args == ("93.184.216.34", 443)
+    assert inner.connect_tcp.call_args_list[1].args == ("93.184.216.35", 443)
+
+    with pytest.raises(httpcore.ConnectError, match="unexpected destination host"):
+        await backend.connect_tcp("127.0.0.1", 443)
+
+    with pytest.raises(httpcore.ConnectError, match="unix sockets"):
+        await backend.connect_unix_socket("/var/run/docker.sock")
+
+
+async def test_pinned_ip_backend_falls_back_on_connect_timeout() -> None:
+    backend = notify._PinnedIPBackend("ntfy.example", ["93.184.216.34", "93.184.216.35"])
+    inner = AsyncMock()
+    inner.connect_tcp = AsyncMock(
+        side_effect=[httpcore.ConnectTimeout("first timed out"), "stream-ok"]
+    )
+    backend._inner = inner
+
+    stream = await backend.connect_tcp("ntfy.example", 443, timeout=10.0)
+    assert stream == "stream-ok"
+    first_timeout = inner.connect_tcp.call_args_list[0].kwargs["timeout"]
+    second_timeout = inner.connect_tcp.call_args_list[1].kwargs["timeout"]
+    assert first_timeout == 5.0
+    assert second_timeout == 5.0

@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse, RedirectResponse
 from starlette.types import ASGIApp
 
 import db as _db
+import notify
 import proved
 from auth import (
     current_db_user_id,
@@ -1192,9 +1193,10 @@ mcp.tool(
 mcp.tool(
     description=(
         "Set the ntfy configuration used for push notifications about this account's "
-        "work. `topic` is the ntfy topic to publish to; passing an empty topic clears "
-        "the configuration and leaves notifications inert. `server` defaults to "
-        "https://ntfy.sh, and `token` is only needed for a protected topic. "
+        f"work. `topic` is the ntfy topic to publish to (matching {notify.TOPIC_PATTERN}); "
+        "passing an empty topic clears the configuration and leaves notifications inert. "
+        f"`server` defaults to {notify.DEFAULT_SERVER} and must be an https:// URL on a public "
+        "host, and `token` is only needed for a protected topic. "
         "Returns the stored configuration, reporting whether a token is set rather "
         "than echoing it back."
     ),

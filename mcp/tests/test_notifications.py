@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+import asyncio
+import socket
+import time
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
+import notify
 from auth import current_db_user_id
 from tools.notifications import send_test_notification, set_ntfy_config
 
@@ -122,3 +126,113 @@ async def test_send_test_notification_bypasses_the_dedupe_record(set_user_id: st
 async def test_send_test_notification_raises_when_no_user(clear_user_id: None) -> None:
     with pytest.raises(RuntimeError, match="No DB user ID in request context"):
         await send_test_notification()
+
+
+@pytest.mark.parametrize(
+    "bad_server",
+    [
+        "http://ntfy.sh",
+        "https://127.0.0.1",
+        "https://user:pass@ntfy.sh",
+        "https://ｎtfy.example",
+    ],
+)
+async def test_set_ntfy_config_refuses_unsafe_server(bad_server: str, set_user_id: str) -> None:
+    with patch("tools.notifications.db.set_ntfy_config") as mock:
+        with pytest.raises(ValueError):
+            await set_ntfy_config("lachesis", server=bad_server)
+
+    mock.assert_not_called()
+
+
+async def test_set_ntfy_config_blank_server_uses_default(set_user_id: str) -> None:
+    stored = {"server": "https://ntfy.sh", "topic": "lachesis", "token": ""}
+    with patch("tools.notifications.db.set_ntfy_config", return_value=stored) as mock:
+        result = await set_ntfy_config("lachesis", server="")
+
+    mock.assert_called_once_with("test-uid", "https://ntfy.sh", "lachesis", "")
+    assert result["server"] == "https://ntfy.sh"
+
+
+async def test_set_ntfy_config_clears_without_dns_or_persisting_unsafe_server(
+    set_user_id: str,
+) -> None:
+    stored = {"server": "https://ntfy.sh", "topic": "", "token": ""}
+    with (
+        patch("notify._getaddrinfo", new=AsyncMock(side_effect=socket.gaierror("DNS down"))),
+        patch("tools.notifications.db.set_ntfy_config", return_value=stored) as mock,
+    ):
+        result = await set_ntfy_config("", server="http://127.0.0.1")
+
+    mock.assert_called_once_with("test-uid", "https://ntfy.sh", "", "")
+    assert result == {"server": "https://ntfy.sh", "topic": "", "token_set": False}
+
+
+async def test_set_ntfy_config_refuses_host_resolving_to_private_ip(
+    set_user_id: str,
+) -> None:
+    infos = [
+        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("10.0.0.1", 443)),
+    ]
+    with (
+        patch("notify._getaddrinfo", new=AsyncMock(return_value=infos)),
+        patch("tools.notifications.db.set_ntfy_config") as mock,
+    ):
+        with pytest.raises(ValueError, match="non-public"):
+            await set_ntfy_config("lachesis", server="https://internal.example")
+
+    mock.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad_topic",
+    [
+        "foo/bar",
+        "../admin",
+        "topic?a=1",
+        "topic#frag",
+        "a b",
+        "topic.name",
+        "é",
+        "a" * 65,
+    ],
+)
+async def test_set_ntfy_config_refuses_invalid_topic(bad_topic: str, set_user_id: str) -> None:
+    with patch("tools.notifications.db.set_ntfy_config") as mock:
+        with pytest.raises(ValueError, match="topic"):
+            await set_ntfy_config(bad_topic)
+
+    mock.assert_not_called()
+
+
+async def test_set_ntfy_config_accepts_max_length_valid_topic(set_user_id: str) -> None:
+    topic = "A1_-" * 16
+    stored = {"server": "https://ntfy.sh", "topic": topic, "token": ""}
+    with patch("tools.notifications.db.set_ntfy_config", return_value=stored) as mock:
+        result = await set_ntfy_config(topic)
+
+    mock.assert_called_once_with("test-uid", "https://ntfy.sh", topic, "")
+    assert result["topic"] == topic
+
+
+async def test_set_ntfy_config_bounds_dns_resolution_timeout(
+    set_user_id: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(notify, "DELIVERY_TIMEOUT", 0.05)
+
+    async def slow_getaddrinfo(host: str, port: int) -> list[tuple[object, ...]]:
+        await asyncio.sleep(1.5)
+        addr = ("93.184.216.34", port)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", addr)]
+
+    started = time.monotonic()
+    with (
+        patch("notify._getaddrinfo", side_effect=slow_getaddrinfo),
+        patch("tools.notifications.db.set_ntfy_config") as mock,
+    ):
+        with pytest.raises(ValueError, match="could not resolve"):
+            await set_ntfy_config("lachesis", server="https://slow.example")
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 1.0
+    mock.assert_not_called()
