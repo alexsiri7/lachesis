@@ -1,0 +1,7 @@
+{
+  "name": "lachesis-openspec-check",
+  "private": true,
+  "devDependencies": {
+    "@fission-ai/openspec": "2.5.0"
+  }
+}

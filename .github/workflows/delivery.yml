@@ -8,29 +8,33 @@ on:
     # Labels and the body decide whether a pull request may change acceptance tests.
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
+permissions:
+  contents: read
+
 jobs:
   scenario-coverage:
     name: scenario-coverage
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
-      - run: pip install pyyaml
+      - name: Install uv
+        run: pip install uv==0.14.0
 
       - name: Every scenario has exactly one acceptance test
-        run: python ci/scenario_coverage.py
+        run: uv run --locked --package lachesis-mcp --no-dev python ci/scenario_coverage.py
 
   acceptance-internals:
     name: acceptance-internals
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
@@ -45,11 +49,11 @@ jobs:
       contents: read
       issues: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
 
