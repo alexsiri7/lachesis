@@ -44,6 +44,7 @@ from starlette.types import ASGIApp
 # db is imported at module level so a missing sqlalchemy/psycopg2 package
 # fails at startup rather than silently at login time.
 import db as _db
+from auth import log_id
 from oauth_state import (
     auth_codes,
     cleanup_and_pop,
@@ -377,10 +378,10 @@ async def exchange_google_code(code: str, redirect_uri: str) -> dict[str, Any] |
         logger.warning("MCP OAuth: missing email or sub in id_token claims")
         return None
     if not email_verified:
-        logger.warning("MCP OAuth: email not verified by Google for email=%s", email)
+        logger.warning("MCP OAuth: email not verified by Google for account=%s", log_id(email))
         return None
     if not email_allowed(email):
-        logger.warning("MCP OAuth: rejected email=%s (not in allowlist)", email)
+        logger.warning("MCP OAuth: rejected sign-in (not in allowlist) account=%s", log_id(email))
         return None
     return {"id": user_id, "email": email}
 
@@ -631,8 +632,8 @@ def register_routes(mcp_obj: FastMCP) -> None:
             logger.info("MCP OAuth: upserted lachesis_user id=%s", lachesis_uid)
         except Exception as exc:
             logger.warning(
-                "MCP OAuth: upsert_user failed for google_id=%s: %s",
-                user_id,
+                "MCP OAuth: upsert_user failed for account=%s: %s",
+                log_id(user_id),
                 exc,
                 exc_info=True,  # full traceback for post-hoc diagnosis
             )

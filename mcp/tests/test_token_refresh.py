@@ -266,3 +266,34 @@ def test_startup_check_logs_info_when_healthy(
         with caplog.at_level(logging.INFO):
             _check_refresh_token_health()
     assert "all healthy" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_middleware_never_logs_sub_or_email(
+    app: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    sub = "google-sub-987654321"
+    email = "user@example.com"
+    valid_no_uid = _make_valid_jwt(sub=sub, email=email, lachesis_uid=None)
+    expired_with_sid = _make_expired_jwt(
+        sub=sub, email=email, lachesis_uid="db-uuid-123", sid="session-1"
+    )
+    rt_data = {"user_id": sub, "lachesis_uid": "db-uuid-123", "sid": "session-1"}
+
+    with caplog.at_level(logging.INFO, logger="main"):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            with patch("main._db.upsert_user", side_effect=RuntimeError("db down")):
+                await client.get("/mcp", headers={"Authorization": f"Bearer {valid_no_uid}"})
+            with patch("main._db.get_refresh_token_by_sid", return_value=rt_data):
+                await client.get("/mcp", headers={"Authorization": f"Bearer {expired_with_sid}"})
+            with patch("main._db.get_refresh_token_by_sid", side_effect=RuntimeError("db down")):
+                await client.get("/mcp", headers={"Authorization": f"Bearer {expired_with_sid}"})
+            with patch("main._db.get_refresh_token_by_sid", return_value=None):
+                await client.get("/mcp", headers={"Authorization": f"Bearer {expired_with_sid}"})
+
+    assert len(caplog.records) >= 4
+    assert sub not in caplog.text
+    assert email not in caplog.text

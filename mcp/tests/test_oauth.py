@@ -1360,3 +1360,58 @@ async def test_authorize_refuses_an_invalid_request(
     assert resp.status_code == 400
     assert refusal in resp.text
     assert "location" not in resp.headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("email_verified", [False, True])
+async def test_exchange_google_code_never_logs_email_or_google_id(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, email_verified: bool
+) -> None:
+    monkeypatch.setattr("oauth.settings.google_client_id", "cid")
+    monkeypatch.setattr("oauth.settings.google_client_secret", "csecret")
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
+    stranger_email = "stranger@evil.example"
+    google_sub = "google-sub-987654321"
+
+    from oauth import exchange_google_code
+
+    with respx.mock, caplog.at_level(logging.WARNING, logger="oauth"):
+        respx.post("https://oauth2.googleapis.com/token").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "id_token": _make_id_token(
+                        stranger_email, sub=google_sub, email_verified=email_verified
+                    )
+                },
+            )
+        )
+        result = await exchange_google_code("authcode", "https://server/oauth/callback")
+
+    assert result is None
+    assert caplog.records
+    assert stranger_email not in caplog.text
+    assert google_sub not in caplog.text
+
+
+async def test_oauth_callback_never_logs_google_id_or_email_on_upsert_failure(
+    app: object, configured, caplog: pytest.LogCaptureFixture
+) -> None:
+    google_sub = "google-sub-987654321"
+    email = "allowed@example.com"
+    user = {"id": google_sub, "email": email}
+
+    async with _browser(app) as browser:
+        _, form = await _consent_form(browser)
+        approved = await browser.post("/oauth/authorize/approve", data=form)
+        with (
+            patch("oauth.exchange_google_code", new=AsyncMock(return_value=user)),
+            patch("oauth._db.upsert_user", side_effect=RuntimeError("db down")),
+            caplog.at_level(logging.INFO, logger="oauth"),
+        ):
+            returned = await browser.get(f"/oauth/callback?code=gc&state={_google_state(approved)}")
+
+    assert returned.status_code == 302
+    assert any("upsert_user failed" in r.message for r in caplog.records)
+    assert google_sub not in caplog.text
+    assert email not in caplog.text
