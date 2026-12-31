@@ -34,6 +34,4 @@ jobs:
         run: pip install uv==0.14.0
 
       - name: Audit locked runtime dependencies
-        run: |
-          uv export --locked --no-dev --no-emit-workspace --package lachesis-mcp -q -o "$RUNNER_TEMP/runtime.txt"
-          uv run --locked --isolated --package lachesis-mcp --only-group audit pip-audit --require-hashes --disable-pip -r "$RUNNER_TEMP/runtime.txt"
+        run: uv audit --preview-features audit-command --locked --no-dev
