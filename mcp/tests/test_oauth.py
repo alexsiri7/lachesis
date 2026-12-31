@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -169,6 +170,47 @@ async def testexchange_google_code_network_error_returns_none() -> None:
         respx.post("https://oauth2.googleapis.com/token").mock(
             side_effect=httpx.ConnectError("unreachable")
         )
+        result = await exchange_google_code("code", "https://server/oauth/callback")
+
+    assert result is None
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(502, html="<h1>Bad gateway</h1>"),
+        httpx.Response(200, text="not json"),
+        httpx.Response(200, json={"id_token": "not-a-jwt"}),
+        httpx.Response(
+            200,
+            json={
+                "id_token": jwt.encode(
+                    {"sub": "uid123", "email_verified": True}, "test-secret", algorithm="HS256"
+                )
+            },
+        ),
+        httpx.Response(
+            200,
+            json={
+                "id_token": jwt.encode(
+                    {"email": "allowed@example.com", "email_verified": True},
+                    "test-secret",
+                    algorithm="HS256",
+                )
+            },
+        ),
+    ],
+    ids=["502_html", "200_not_json", "id_token_not_a_jwt", "no_email", "no_sub"],
+)
+async def test_exchange_google_code_refuses_malformed_responses(
+    monkeypatch: pytest.MonkeyPatch, response: httpx.Response
+) -> None:
+    monkeypatch.setattr("oauth.settings.allowed_email", "allowed@example.com")
+
+    from oauth import exchange_google_code
+
+    with respx.mock:
+        respx.post("https://oauth2.googleapis.com/token").mock(return_value=response)
         result = await exchange_google_code("code", "https://server/oauth/callback")
 
     assert result is None
@@ -502,6 +544,92 @@ async def test_token_endpoint_authorization_code_returns_access_and_refresh_toke
     assert "refresh_token" in body
     assert body["token_type"] == "bearer"
     assert body["scope"] == "mcp"
+
+
+def _code_exchange_form(code: str) -> dict[str, str]:
+    """A valid authorization_code request for the ``seeded_auth_code`` entry."""
+    verifier, _ = _pkce_pair()
+    return {
+        "grant_type": "authorization_code",
+        "code": code,
+        "redirect_uri": "https://claude.ai/callback",
+        "client_id": "test-client",
+        "code_verifier": verifier,
+    }
+
+
+@pytest.mark.parametrize(
+    ("override", "refusal"),
+    [
+        ({"code_verifier": "wrong"}, "PKCE verification failed"),
+        ({"code_verifier": ""}, "code_verifier is required"),
+        ({"redirect_uri": "https://evil.example/callback"}, "redirect_uri mismatch"),
+        ({"client_id": "other-client"}, "client_id mismatch"),
+        ({"grant_type": "password"}, "Unsupported grant_type"),
+    ],
+    ids=["wrong_verifier", "no_verifier", "other_redirect_uri", "other_client", "other_grant"],
+)
+async def test_token_endpoint_refuses_a_bad_code_exchange(
+    app: object,
+    seeded_auth_code: str,
+    monkeypatch: pytest.MonkeyPatch,
+    override: dict[str, str],
+    refusal: str,
+) -> None:
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    form = {**_code_exchange_form(seeded_auth_code), **override}
+
+    with patch("oauth._db.upsert_refresh_token") as mock_upsert:
+        async with _browser(app) as client:
+            resp = await client.post("/oauth/token", data=form)
+
+    assert resp.status_code == 400
+    assert refusal in resp.text
+    mock_upsert.assert_not_called()
+
+
+async def test_an_authorization_code_works_only_once(
+    app: object, seeded_auth_code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    form = _code_exchange_form(seeded_auth_code)
+
+    with patch("oauth._db.upsert_refresh_token") as mock_upsert:
+        async with _browser(app) as client:
+            first = await client.post("/oauth/token", data=form)
+            second = await client.post("/oauth/token", data=form)
+
+    assert first.status_code == 200
+    assert second.status_code == 400
+    mock_upsert.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("seconds_left", "status", "stored"),
+    [(-1, 400, 0), (60, 200, 1)],
+    ids=["expired", "still_valid"],
+)
+async def test_an_authorization_code_expires(
+    app: object,
+    seeded_auth_code: str,
+    monkeypatch: pytest.MonkeyPatch,
+    seconds_left: int,
+    status: int,
+    stored: int,
+) -> None:
+    from oauth_state import auth_codes
+
+    monkeypatch.setattr("oauth.settings.secret_key", "test-secret")
+    auth_codes[seeded_auth_code]["expires_at"] = datetime.now(UTC) + timedelta(
+        seconds=seconds_left
+    )
+
+    with patch("oauth._db.upsert_refresh_token") as mock_upsert:
+        async with _browser(app) as client:
+            resp = await client.post("/oauth/token", data=_code_exchange_form(seeded_auth_code))
+
+    assert resp.status_code == status
+    assert mock_upsert.call_count == stored
 
 
 # ---------------------------------------------------------------------------
@@ -968,3 +1096,42 @@ async def test_pending_flow_refuses_disallowed_redirect_host(
         monkeypatch.setattr("oauth.settings.oauth_allowed_redirect_hosts", "other.example")
         resp = await browser.post("/oauth/authorize/approve", data=form)
     assert resp.status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("override", "refusal"),
+    [
+        ({"redirect_uri": "https://evil.example/cb"}, "not registered"),
+        ({"redirect_uri": ""}, "redirect_uri is required"),
+        ({"response_type": "token"}, "response_type=code"),
+        ({"code_challenge_method": "plain"}, "S256"),
+        ({"code_challenge": ""}, "code_challenge is required"),
+        ({}, "Unknown client_id"),
+    ],
+    ids=[
+        "unregistered_redirect_uri",
+        "no_redirect_uri",
+        "implicit_response_type",
+        "plain_challenge",
+        "no_challenge",
+        "unknown_client",
+    ],
+)
+async def test_authorize_refuses_an_invalid_request(
+    app: object, configured, override: dict[str, str], refusal: str
+) -> None:
+    params = {**_AUTHORIZE_PARAMS, "redirect_uri": "https://client.example/cb?x=1", **override}
+    # The one case that overrides nothing is the client that never registered.
+    registered = (
+        patch("oauth._db.get_oauth_client", return_value=None)
+        if not override
+        else contextlib.nullcontext()
+    )
+
+    with registered:
+        async with _browser(app) as client:
+            resp = await client.get("/oauth/authorize", params=params)
+
+    assert resp.status_code == 400
+    assert refusal in resp.text
+    assert "location" not in resp.headers
