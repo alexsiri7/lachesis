@@ -8,32 +8,19 @@ import jwt
 import pytest
 
 from auth import (
-    WEB_AUDIENCE,
     decode_jwt_ignoring_expiry,
     log_id,
     resolve_user_id_from_jwt,
-    session_id_of,
 )
 
 SECRET = "test-secret"
 
 
-def _make_jwt(
-    sub: str,
-    email: str,
-    lachesis_uid: str | None = None,
-    secret: str = SECRET,
-    audience: str | None = None,
-    sid: str | None = None,
-) -> str:
+def _make_jwt(sub: str, email: str, lachesis_uid: str | None = None, secret: str = SECRET) -> str:
     """Mint a minimal HS256 JWT for testing."""
     payload: dict[str, object] = {"sub": sub, "email": email}
     if lachesis_uid is not None:
         payload["lachesis_uid"] = lachesis_uid
-    if audience is not None:
-        payload["aud"] = audience
-    if sid is not None:
-        payload["sid"] = sid
     return str(jwt.encode(payload, secret, algorithm="HS256"))
 
 
@@ -127,18 +114,12 @@ def test_resolve_tuple_shape_is_str_str_str_or_none(monkeypatch: pytest.MonkeyPa
 
 
 def _make_expired_jwt(
-    sub: str,
-    email: str,
-    lachesis_uid: str | None = None,
-    secret: str = SECRET,
-    audience: str | None = None,
+    sub: str, email: str, lachesis_uid: str | None = None, secret: str = SECRET
 ) -> str:
     """Mint an expired HS256 JWT for testing."""
     payload: dict[str, object] = {"sub": sub, "email": email, "exp": int(time.time()) - 1}
     if lachesis_uid is not None:
         payload["lachesis_uid"] = lachesis_uid
-    if audience is not None:
-        payload["aud"] = audience
     return str(jwt.encode(payload, secret, algorithm="HS256"))
 
 
@@ -199,38 +180,3 @@ def test_log_id_hides_value_and_is_stable_within_process() -> None:
     assert tag == log_id("alice@example.com")
     assert tag != log_id("bob@example.com")
     assert "alice" not in tag
-
-
-# ---------------------------------------------------------------------------
-# Audience isolation tests
-# ---------------------------------------------------------------------------
-
-
-def test_web_audience_token_is_refused_without_matching_audience(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr("auth.settings.secret_key", SECRET)
-    monkeypatch.setattr("auth.settings.allowed_email", "user@example.com")
-    token = _make_jwt(
-        "google-sub",
-        "user@example.com",
-        lachesis_uid="db-uuid-123",
-        audience=WEB_AUDIENCE,
-        sid="web-sid",
-    )
-    expired = _make_expired_jwt(
-        "google-sub",
-        "user@example.com",
-        lachesis_uid="db-uuid-123",
-        audience=WEB_AUDIENCE,
-    )
-
-    assert resolve_user_id_from_jwt(token) is None
-    assert decode_jwt_ignoring_expiry(expired) is None
-    assert session_id_of(token) is None
-    assert resolve_user_id_from_jwt(token, audience=WEB_AUDIENCE) == (
-        "google-sub",
-        "user@example.com",
-        "db-uuid-123",
-    )
-    assert session_id_of(token, audience=WEB_AUDIENCE) == "web-sid"

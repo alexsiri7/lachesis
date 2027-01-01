@@ -432,19 +432,11 @@ async def web_callback(request: Request) -> Response:
     try:
         db_user = db.upsert_user(google_id, email)
         lachesis_uid = str(db_user["id"])
-        # The row's token must be random and discarded, never derived from sid:
-        # sid is readable in the cookie and /oauth/token redeems row tokens, so a
-        # derived value would turn a stolen cookie into MCP access.
-        db.upsert_refresh_token(
-            secrets.token_urlsafe(32),
-            {
-                "user_id": google_id,
-                "email": email,
-                "lachesis_uid": lachesis_uid,
-                "client_id": db.WEB_CLIENT_ID,
-                "scope": "web",
-                "sid": sid,
-            },
+        db.create_web_session(
+            google_id,
+            email,
+            lachesis_uid,
+            sid,
             datetime.now(UTC) + timedelta(seconds=_COOKIE_MAX_AGE),
         )
     except Exception as exc:

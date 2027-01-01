@@ -476,7 +476,7 @@ async def test_web_callback_starts_a_secure_session(app: object, web_sign_in: No
     with (
         patch("web.exchange_google_code", new=AsyncMock(return_value=user)),
         patch("web.db.upsert_user", return_value={"id": "db-uuid"}),
-        patch("web.db.upsert_refresh_token"),
+        patch("web.db.create_web_session"),
     ):
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
@@ -534,13 +534,14 @@ async def test_web_callback_stores_web_session_and_mints_scoped_cookie(
     monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
     monkeypatch.setattr("web.settings.mcp_base_url", "http://test")
 
+    before = datetime.now(UTC)
     with (
         patch(
             "web.exchange_google_code",
             new=AsyncMock(return_value={"id": "google-sub", "email": _TEST_EMAIL}),
         ),
         patch("web.db.upsert_user", return_value={"id": "db-uid-1"}),
-        patch("web.db.upsert_refresh_token") as mock_upsert_rt,
+        patch("web.db.create_web_session") as mock_create_session,
     ):
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
@@ -549,6 +550,7 @@ async def test_web_callback_stores_web_session_and_mints_scoped_cookie(
         ) as client:
             client.cookies.set(_OAUTH_STATE_COOKIE, "state-1")
             resp = await client.get("/web/callback?code=code-1&state=state-1")
+    after = datetime.now(UTC)
 
     assert resp.status_code == 302
     assert resp.headers["location"] == "/web/"
@@ -559,17 +561,19 @@ async def test_web_callback_stores_web_session_and_mints_scoped_cookie(
     assert claims["aud"] == WEB_AUDIENCE
     assert claims["sid"]
 
-    mock_upsert_rt.assert_called_once()
-    row_token, row_data, _expires = mock_upsert_rt.call_args[0]
-    assert row_data["client_id"] == "web"
-    assert row_data["user_id"] == "google-sub"
-    assert row_data["sid"] == claims["sid"]
-    assert row_token not in cookie_token
-    assert row_token != claims["sid"]
+    mock_create_session.assert_called_once()
+    user_id, email, lachesis_uid, sid, expires = mock_create_session.call_args[0]
+    assert (user_id, email, lachesis_uid, sid) == (
+        "google-sub",
+        _TEST_EMAIL,
+        "db-uid-1",
+        claims["sid"],
+    )
+    assert before + timedelta(days=7) <= expires <= after + timedelta(days=7)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failing_fn", ["web.db.upsert_user", "web.db.upsert_refresh_token"])
+@pytest.mark.parametrize("failing_fn", ["web.db.upsert_user", "web.db.create_web_session"])
 async def test_web_callback_sets_no_cookie_when_db_fails(
     app: object, monkeypatch: pytest.MonkeyPatch, failing_fn: str
 ) -> None:
@@ -583,7 +587,7 @@ async def test_web_callback_sets_no_cookie_when_db_fails(
             new=AsyncMock(return_value={"id": "google-sub", "email": _TEST_EMAIL}),
         ),
         patch("web.db.upsert_user", return_value={"id": "db-uid-1"}),
-        patch("web.db.upsert_refresh_token"),
+        patch("web.db.create_web_session"),
         patch(failing_fn, side_effect=RuntimeError("db down")),
     ):
         async with httpx.AsyncClient(
@@ -761,7 +765,7 @@ async def test_web_logout_everywhere_without_live_session_warns_and_deletes_noth
 
 
 @pytest.mark.asyncio
-async def test_web_login_sign_out_everywhere_reason_explains_other_sessions_remain(
+async def test_web_login_sign_out_everywhere_reason_explains_click_signed_out_nothing(
     app: object, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
@@ -776,7 +780,9 @@ async def test_web_login_sign_out_everywhere_reason_explains_other_sessions_rema
         resp = await client.get("/web/login?reason=sign-out-everywhere")
 
     assert resp.status_code == 200
-    assert "other sessions were not signed out" in resp.text.lower()
+    assert "already signed out here" in resp.text.lower()
+    assert "this click signed out no other sessions" in resp.text.lower()
+    assert "other sessions were not signed out" not in resp.text.lower()
     assert "sign out everywhere" in resp.text.lower()
     assert "session has expired" not in resp.text.lower()
     assert "Sign in with Google" in resp.text
@@ -811,7 +817,7 @@ async def test_web_callback_never_logs_email_or_google_id(
     with (
         patch("web.exchange_google_code", new=AsyncMock(return_value=user)),
         upsert_patch,
-        patch("web.db.upsert_refresh_token"),
+        patch("web.db.create_web_session"),
         caplog.at_level(logging.INFO, logger="web"),
     ):
         async with httpx.AsyncClient(

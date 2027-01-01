@@ -53,6 +53,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import secrets
 from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Any, Literal, get_args
@@ -404,6 +405,31 @@ def revoke_refresh_grant(user_id: str, grant: str, presented_sid: str, grace_sec
             },
         )
     return result.rowcount > 0
+
+
+def create_web_session(
+    user_id: str,
+    email: str,
+    lachesis_uid: str,
+    sid: str,
+    expires_at: datetime,
+) -> None:
+    """Persist a revocable web session row tied to *sid*."""
+    # The row's token must be random and discarded, never derived from sid:
+    # sid is readable in the cookie and /oauth/token redeems row tokens, so a
+    # derived value would turn a stolen cookie into MCP access.
+    upsert_refresh_token(
+        secrets.token_urlsafe(32),
+        {
+            "user_id": user_id,
+            "email": email,
+            "lachesis_uid": lachesis_uid,
+            "client_id": WEB_CLIENT_ID,
+            "scope": "web",
+            "sid": sid,
+        },
+        expires_at,
+    )
 
 
 def get_refresh_token_by_sid(user_id: str, sid: str) -> dict[str, Any] | None:

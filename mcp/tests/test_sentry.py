@@ -122,7 +122,7 @@ def test_a_crashed_sign_in_is_reported_without_its_code_or_email(
     with (
         patch("web.exchange_google_code", exchange),
         patch("web.db.upsert_user", return_value={"id": "u"}),
-        patch("web.db.upsert_refresh_token"),
+        patch("web.db.create_web_session"),
         patch("web.create_jwt", crash),
     ):
         response = client.get(

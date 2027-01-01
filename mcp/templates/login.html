@@ -3,7 +3,7 @@
 {% block content %}
 <div class="sign-in">
   <h1>Lachesis dashboard</h1>
-  {% if expired %}<p class="attention">Your session has expired. Please sign in again.</p>{% elif sign_out_everywhere_failed %}<p class="attention">You were not signed in here, so other sessions were not signed out. Sign in and choose “Sign out everywhere” again.</p>{% endif %}
+  {% if expired %}<p class="attention">Your session has expired. Please sign in again.</p>{% elif sign_out_everywhere_failed %}<p class="attention">You were already signed out here, so this click signed out no other sessions. If another browser may still be signed in, sign in and choose “Sign out everywhere”.</p>{% endif %}
   <a class="button" href="{{ login_url }}">{% if expired %}Reconnect with Google{% else %}Sign in with Google{% endif %}</a>
 </div>
 {% endblock %}
