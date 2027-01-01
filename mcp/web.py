@@ -173,20 +173,38 @@ class _Author:
     repos: list[str]
 
 
+def _web_session_status(
+    request: Request,
+) -> tuple[str, dict[str, Any] | None]:
+    """Classify the web session cookie against every rule the web view enforces.
+
+    Returns:
+        ("ok", payload)          — accepted by the web view
+        ("incomplete", payload)  — valid JWT without a ``lachesis_uid`` claim
+        ("expired", None)        — JWT exists but has expired
+        ("missing", None)        — no cookie, invalid token, or wrong email
+    """
+    status, user = _get_web_user_status(request)
+    if status == "ok" and (user is None or not user["lachesis_uid"]):
+        return ("incomplete", user)
+    return (status, user)
+
+
 def _author(request: Request) -> _Author | Response:
     """The signed-in author, or where to send a visitor who is not signed in."""
-    status, user = _get_web_user_status(request)
+    status, user = _web_session_status(request)
     if status == "expired":
         resp = RedirectResponse(url="/web/login?reason=expired", status_code=302)
         resp.delete_cookie(_COOKIE_NAME)
         return resp
-    if user is None:
-        return RedirectResponse(url="/web/login", status_code=302)
-    if not user["lachesis_uid"]:
-        logger.warning("web: JWT has no lachesis_uid for account=%s", log_id(user["sub"]))
+    if status == "incomplete":
+        if user is not None:
+            logger.warning("web: JWT has no lachesis_uid for account=%s", log_id(user["sub"]))
         resp = RedirectResponse(url="/web/login", status_code=302)
         resp.delete_cookie(_COOKIE_NAME)
         return resp
+    if status != "ok" or user is None:
+        return RedirectResponse(url="/web/login", status_code=302)
     repos = [normalize_repo(row["repo_name"]) for row in db.list_repos(user["lachesis_uid"])]
     return _Author(user["email"], user["lachesis_uid"], repos)
 
@@ -361,17 +379,17 @@ async def web_project(request: Request) -> Response:
 
 async def web_login(request: Request) -> Response:
     """GET /web/login -- show login page with Google sign-in button."""
-    status, user = _get_web_user_status(request)
+    status, _ = _web_session_status(request)
     if status == "ok":
         return RedirectResponse(url="/web/", status_code=302)
 
-    expired = request.query_params.get("reason") == "expired"
+    reason = request.query_params.get("reason")
     state = secrets.token_urlsafe(16)
     base = settings.mcp_base_url.rstrip("/")
     redirect_uri = f"{base}/web/callback"
     login_url = google_authorize_url(redirect_uri, state, offline=False)
 
-    response = _render("login.html", user_email=None, login_url=login_url, expired=expired)
+    response = _render("login.html", user_email=None, login_url=login_url, reason=reason)
     # Store state in short-lived cookie (10 min) to verify in callback
     response.set_cookie(
         _OAUTH_STATE_COOKIE,
@@ -410,15 +428,17 @@ async def web_callback(request: Request) -> Response:
     google_id = user_data["id"]
     email = user_data["email"]
 
-    lachesis_uid: str | None = None
     try:
         db_user = db.upsert_user(google_id, email)
-        lachesis_uid = str(db_user["id"])
     except Exception as exc:
         logger.warning(
             "web_callback: upsert_user failed for account=%s: %s", log_id(google_id), exc
         )
+        response = RedirectResponse(url="/web/login?reason=server_error", status_code=302)
+        response.delete_cookie(_OAUTH_STATE_COOKIE)
+        return response
 
+    lachesis_uid = str(db_user["id"])
     token = create_jwt(google_id, email, lachesis_uid)
 
     response = RedirectResponse(url="/web/", status_code=302)
