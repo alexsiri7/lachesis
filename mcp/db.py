@@ -8,8 +8,8 @@ Tables (all namespaced lachesis_):
                             and whether its plan lacks auto-merge
   lachesis_oauth_clients  — persisted OAuth client registrations (unused rows purged after
                             7 days when no refresh token exists within 30 days of registration)
-  lachesis_refresh_tokens — persisted refresh tokens (with expiry; expired rows purged 30 days
-                            after issue)
+  lachesis_refresh_tokens — persisted refresh tokens and web sessions (with expiry; expired rows
+                            purged 30 days after issue)
   lachesis_backlog        — per-repo backlog flags (interrupt)
   lachesis_focus          — the repositories and milestones the author has focused on
   lachesis_ntfy_config    — per-account ntfy server, topic and token
@@ -53,6 +53,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import secrets
 from datetime import datetime, timedelta
 from functools import lru_cache
 from typing import Any, Literal, get_args
@@ -300,6 +301,9 @@ def get_oauth_client(client_id: str) -> dict[str, Any] | None:
 # ---------------------------------------------------------------------------
 
 
+WEB_CLIENT_ID = "web"
+
+
 def token_hash(token: str) -> str:
     """Return the SHA-256 hex digest used to store and match opaque tokens."""
     return hashlib.sha256(token.encode()).hexdigest()
@@ -403,6 +407,31 @@ def revoke_refresh_grant(user_id: str, grant: str, presented_sid: str, grace_sec
     return result.rowcount > 0
 
 
+def create_web_session(
+    user_id: str,
+    email: str,
+    lachesis_uid: str,
+    sid: str,
+    expires_at: datetime,
+) -> None:
+    """Persist a revocable web session row tied to *sid*."""
+    # The row's token must be random and discarded, never derived from sid:
+    # sid is readable in the cookie and /oauth/token redeems row tokens, so a
+    # derived value would turn a stolen cookie into MCP access.
+    upsert_refresh_token(
+        secrets.token_urlsafe(32),
+        {
+            "user_id": user_id,
+            "email": email,
+            "lachesis_uid": lachesis_uid,
+            "client_id": WEB_CLIENT_ID,
+            "scope": "web",
+            "sid": sid,
+        },
+        expires_at,
+    )
+
+
 def get_refresh_token_by_sid(user_id: str, sid: str) -> dict[str, Any] | None:
     """Return the data of the live refresh token of session *sid*, or None."""
     sql = text(
@@ -419,17 +448,31 @@ def get_refresh_token_by_sid(user_id: str, sid: str) -> dict[str, Any] | None:
     return dict(row["data"])
 
 
+def delete_web_sessions(user_id: str, sid: str | None = None) -> None:
+    """Delete web sessions for *user_id*, or only the session matching *sid*."""
+    sql = text(
+        """
+        DELETE FROM lachesis_refresh_tokens
+        WHERE data->>'client_id' = :client_id
+          AND data->>'user_id' = :user_id
+          AND (CAST(:sid AS text) IS NULL OR data->>'sid' = :sid)
+        """
+    )
+    with _engine().begin() as conn:
+        conn.execute(sql, {"client_id": WEB_CLIENT_ID, "user_id": user_id, "sid": sid})
+
+
 def list_active_refresh_tokens() -> list[dict[str, Any]]:
-    """Return all non-expired refresh tokens, ordered by expiry (soonest first)."""
+    """Return all non-expired MCP refresh tokens (excluding web sessions), soonest first."""
     sql = text(
         """
         SELECT token, data, expires_at FROM lachesis_refresh_tokens
-        WHERE expires_at > now()
+        WHERE expires_at > now() AND data->>'client_id' IS DISTINCT FROM :web
         ORDER BY expires_at ASC
         """
     )
     with _engine().connect() as conn:
-        result = conn.execute(sql)
+        result = conn.execute(sql, {"web": WEB_CLIENT_ID})
         rows = result.mappings().all()
     return [
         {"token": str(r["token"]), "data": dict(r["data"]), "expires_at": r["expires_at"]}

@@ -18,6 +18,7 @@ from httpx import ASGITransport
 # Ensure mcp/ is on the path so we can import web directly
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
+from auth import WEB_AUDIENCE
 from web import (
     _COOKIE_NAME,
     _DISCUSS_URL_LIMIT,
@@ -38,10 +39,22 @@ _TEST_SECRET = "test-secret"
 _TEST_EMAIL = "user@example.com"
 
 
-def _make_jwt(email: str, exp_delta_seconds: int = 3600) -> str:
+def _make_jwt(
+    email: str,
+    exp_delta_seconds: int = 3600,
+    sid: str | None = None,
+    audience: str | None = None,
+    lachesis_uid: str | None = None,
+) -> str:
     """Build a real signed JWT suitable for testing."""
     exp = int(time.time()) + exp_delta_seconds
-    payload = {"sub": "google-sub", "email": email, "exp": exp}
+    payload: dict[str, object] = {"sub": "google-sub", "email": email, "exp": exp}
+    if sid is not None:
+        payload["sid"] = sid
+    if audience is not None:
+        payload["aud"] = audience
+    if lachesis_uid is not None:
+        payload["lachesis_uid"] = lachesis_uid
     return str(jwt.encode(payload, _TEST_SECRET, algorithm="HS256"))
 
 
@@ -463,6 +476,7 @@ async def test_web_callback_starts_a_secure_session(app: object, web_sign_in: No
     with (
         patch("web.exchange_google_code", new=AsyncMock(return_value=user)),
         patch("web.db.upsert_user", return_value={"id": "db-uuid"}),
+        patch("web.db.create_web_session"),
     ):
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
@@ -479,7 +493,7 @@ async def test_web_callback_starts_a_secure_session(app: object, web_sign_in: No
     attributes = {part.strip().lower() for part in session.split(";")[1:]}
     assert {"httponly", "secure", "samesite=lax"} <= attributes
     token = session.split(";")[0].split("=", 1)[1]
-    claims = jwt.decode(token, _TEST_SECRET, algorithms=["HS256"])
+    claims = jwt.decode(token, _TEST_SECRET, algorithms=["HS256"], audience=WEB_AUDIENCE)
     assert claims["email"] == _TEST_EMAIL
     assert claims["lachesis_uid"] == "db-uuid"
     assert "max-age=0" in cookies[_OAUTH_STATE_COOKIE].lower()
@@ -507,6 +521,284 @@ async def test_the_web_view_refuses_a_factory_token(
         assert resp.headers["location"] == "/web/login"
 
 
+# ---------------------------------------------------------------------------
+# Web session persistence and revocation tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_web_callback_stores_web_session_and_mints_scoped_cookie(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    monkeypatch.setattr("web.settings.mcp_base_url", "http://test")
+
+    before = datetime.now(UTC)
+    with (
+        patch(
+            "web.exchange_google_code",
+            new=AsyncMock(return_value={"id": "google-sub", "email": _TEST_EMAIL}),
+        ),
+        patch("web.db.upsert_user", return_value={"id": "db-uid-1"}),
+        patch("web.db.create_web_session") as mock_create_session,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            follow_redirects=False,
+        ) as client:
+            client.cookies.set(_OAUTH_STATE_COOKIE, "state-1")
+            resp = await client.get("/web/callback?code=code-1&state=state-1")
+    after = datetime.now(UTC)
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/"
+    cookie_token = resp.cookies.get(_COOKIE_NAME)
+    assert cookie_token is not None
+
+    claims = jwt.decode(cookie_token, options={"verify_signature": False})
+    assert claims["aud"] == WEB_AUDIENCE
+    assert claims["sid"]
+
+    mock_create_session.assert_called_once()
+    user_id, email, lachesis_uid, sid, expires = mock_create_session.call_args[0]
+    assert (user_id, email, lachesis_uid, sid) == (
+        "google-sub",
+        _TEST_EMAIL,
+        "db-uid-1",
+        claims["sid"],
+    )
+    assert before + timedelta(days=7) <= expires <= after + timedelta(days=7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing_fn", ["web.db.upsert_user", "web.db.create_web_session"])
+async def test_web_callback_sets_no_cookie_when_db_fails(
+    app: object, monkeypatch: pytest.MonkeyPatch, failing_fn: str
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    monkeypatch.setattr("web.settings.mcp_base_url", "http://test")
+
+    with (
+        patch(
+            "web.exchange_google_code",
+            new=AsyncMock(return_value={"id": "google-sub", "email": _TEST_EMAIL}),
+        ),
+        patch("web.db.upsert_user", return_value={"id": "db-uid-1"}),
+        patch("web.db.create_web_session"),
+        patch(failing_fn, side_effect=RuntimeError("db down")),
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            follow_redirects=False,
+        ) as client:
+            client.cookies.set(_OAUTH_STATE_COOKIE, "state-1")
+            resp = await client.get("/web/callback?code=code-1&state=state-1")
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/login"
+    assert _COOKIE_NAME not in resp.cookies
+
+
+@pytest.mark.asyncio
+async def test_revoked_web_session_cookie_is_redirected_to_login(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    token = _make_jwt(
+        _TEST_EMAIL, sid="revoked-sid", audience=WEB_AUDIENCE, lachesis_uid="db-uid-1"
+    )
+
+    with patch("web.db.get_refresh_token_by_sid", return_value=None) as lookup:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            follow_redirects=False,
+        ) as client:
+            client.cookies.set(_COOKIE_NAME, token)
+            resp = await client.get("/web/")
+
+    lookup.assert_called_once_with("google-sub", "revoked-sid")
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/login"
+
+
+def test_get_web_user_status_propagates_db_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    token = _make_jwt(_TEST_EMAIL, sid="sid-1", audience=WEB_AUDIENCE)
+
+    with (
+        patch("web.db.get_refresh_token_by_sid", side_effect=RuntimeError("db down")),
+        pytest.raises(RuntimeError, match="db down"),
+    ):
+        _get_web_user_status(_make_request(token))
+
+
+@pytest.mark.asyncio
+async def test_web_logout_revokes_only_current_sid(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    token = _make_jwt(_TEST_EMAIL, sid="sid-1", audience=WEB_AUDIENCE)
+
+    with (
+        patch("web.db.get_refresh_token_by_sid", return_value={"sid": "sid-1"}),
+        patch("web.db.delete_web_sessions") as mock_delete,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            follow_redirects=False,
+        ) as client:
+            client.cookies.set(_COOKIE_NAME, token)
+            resp = await client.get("/web/logout")
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/login"
+    mock_delete.assert_called_once_with("google-sub", "sid-1")
+
+
+@pytest.mark.asyncio
+async def test_web_logout_everywhere_revokes_all_web_sessions(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    token = _make_jwt(_TEST_EMAIL, sid="sid-1", audience=WEB_AUDIENCE)
+
+    with (
+        patch("web.db.get_refresh_token_by_sid", return_value={"sid": "sid-1"}),
+        patch("web.db.delete_web_sessions") as mock_delete,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            follow_redirects=False,
+        ) as client:
+            client.cookies.set(_COOKIE_NAME, token)
+            resp = await client.get("/web/logout?everywhere=1")
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/login"
+    mock_delete.assert_called_once_with("google-sub")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token", "rt_row"),
+    [
+        (_make_jwt(_TEST_EMAIL), None),
+        (_make_jwt(_TEST_EMAIL, sid="gone-sid", audience=WEB_AUDIENCE), None),
+        ("not.a.jwt", None),
+        (None, None),
+    ],
+)
+async def test_web_logout_deletes_nothing_without_live_sid(
+    app: object,
+    monkeypatch: pytest.MonkeyPatch,
+    token: str | None,
+    rt_row: dict | None,
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+
+    with (
+        patch("web.db.get_refresh_token_by_sid", return_value=rt_row),
+        patch("web.db.delete_web_sessions") as mock_delete,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            follow_redirects=False,
+        ) as client:
+            if token is not None:
+                client.cookies.set(_COOKIE_NAME, token)
+            resp = await client.get("/web/logout")
+
+    assert resp.status_code == 302
+    mock_delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "token",
+    [
+        _make_jwt(_TEST_EMAIL, exp_delta_seconds=-1, sid="expired-sid", audience=WEB_AUDIENCE),
+        _make_jwt(_TEST_EMAIL, sid="gone-sid", audience=WEB_AUDIENCE),
+        "not.a.jwt",
+        None,
+    ],
+)
+async def test_web_logout_everywhere_without_live_session_warns_and_deletes_nothing(
+    app: object,
+    monkeypatch: pytest.MonkeyPatch,
+    token: str | None,
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+
+    with (
+        patch("web.db.get_refresh_token_by_sid", return_value=None),
+        patch("web.db.delete_web_sessions") as mock_delete,
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            follow_redirects=False,
+        ) as client:
+            if token is not None:
+                client.cookies.set(_COOKIE_NAME, token)
+            resp = await client.get("/web/logout?everywhere=1")
+
+    assert resp.status_code == 302
+    assert resp.headers["location"] == "/web/login?reason=sign-out-everywhere"
+    set_cookie = resp.headers.get("set-cookie", "")
+    assert _COOKIE_NAME in set_cookie
+    assert "max-age=0" in set_cookie.lower() or "expires=" in set_cookie.lower()
+    mock_delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_web_login_sign_out_everywhere_reason_explains_click_signed_out_nothing(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    monkeypatch.setattr("web.settings.mcp_base_url", "http://test")
+
+    async with httpx.AsyncClient(
+        transport=ASGITransport(app=app),  # type: ignore[arg-type]
+        base_url="http://test",
+        follow_redirects=False,
+    ) as client:
+        resp = await client.get("/web/login?reason=sign-out-everywhere")
+
+    assert resp.status_code == 200
+    assert "already signed out here" in resp.text.lower()
+    assert "this click signed out no other sessions" in resp.text.lower()
+    assert "other sessions were not signed out" not in resp.text.lower()
+    assert "sign out everywhere" in resp.text.lower()
+    assert "session has expired" not in resp.text.lower()
+    assert "Sign in with Google" in resp.text
+
+
+def test_base_template_renders_sign_out_everywhere_link_when_signed_in() -> None:
+    signed_in = _page("audits", {"error": True})
+    assert 'href="/web/logout"' in signed_in
+    assert 'href="/web/logout?everywhere=1"' in signed_in
+
+    signed_out = bytes(
+        _render("login.html", user_email=None, login_url="/g", expired=False).body
+    ).decode()
+    assert "/web/logout" not in signed_out
+
+
 @pytest.mark.parametrize("upsert_fails", [False, True])
 async def test_web_callback_never_logs_email_or_google_id(
     app: object,
@@ -525,6 +817,7 @@ async def test_web_callback_never_logs_email_or_google_id(
     with (
         patch("web.exchange_google_code", new=AsyncMock(return_value=user)),
         upsert_patch,
+        patch("web.db.create_web_session"),
         caplog.at_level(logging.INFO, logger="web"),
     ):
         async with httpx.AsyncClient(
@@ -553,13 +846,22 @@ async def test_web_route_never_logs_sub_when_lachesis_uid_missing(
     google_sub = "google-sub-987654321"
     token = str(
         jwt.encode(
-            {"sub": google_sub, "email": _TEST_EMAIL, "exp": int(time.time()) + 3600},
+            {
+                "sub": google_sub,
+                "email": _TEST_EMAIL,
+                "exp": int(time.time()) + 3600,
+                "aud": WEB_AUDIENCE,
+                "sid": "sid-1",
+            },
             _TEST_SECRET,
             algorithm="HS256",
         )
     )
 
-    with caplog.at_level(logging.WARNING, logger="web"):
+    with (
+        patch("web.db.get_refresh_token_by_sid", return_value={"sid": "sid-1"}),
+        caplog.at_level(logging.WARNING, logger="web"),
+    ):
         async with httpx.AsyncClient(
             transport=ASGITransport(app=app),  # type: ignore[arg-type]
             base_url="http://test",
@@ -569,6 +871,6 @@ async def test_web_route_never_logs_sub_when_lachesis_uid_missing(
             resp = await client.get("/web/")
 
     assert resp.status_code == 302
-    assert caplog.records
+    assert "no lachesis_uid" in caplog.text
     assert google_sub not in caplog.text
     assert _TEST_EMAIL not in caplog.text

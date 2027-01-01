@@ -25,12 +25,15 @@ def _make_expired_jwt(
     email: str = "user@example.com",
     lachesis_uid: str | None = None,
     sid: str | None = None,
+    audience: str | None = None,
 ) -> str:
     payload: dict[str, object] = {"sub": sub, "email": email, "exp": int(time.time()) - 1}
     if sid is not None:
         payload["sid"] = sid
     if lachesis_uid is not None:
         payload["lachesis_uid"] = lachesis_uid
+    if audience is not None:
+        payload["aud"] = audience
     return str(jwt.encode(payload, SECRET, algorithm="HS256"))
 
 
@@ -38,6 +41,7 @@ def _make_valid_jwt(
     sub: str = "google-sub",
     email: str = "user@example.com",
     lachesis_uid: str | None = "db-uuid-123",
+    audience: str | None = None,
 ) -> str:
     payload: dict[str, object] = {
         "sub": sub,
@@ -46,6 +50,8 @@ def _make_valid_jwt(
     }
     if lachesis_uid is not None:
         payload["lachesis_uid"] = lachesis_uid
+    if audience is not None:
+        payload["aud"] = audience
     return str(jwt.encode(payload, SECRET, algorithm="HS256"))
 
 
@@ -219,6 +225,28 @@ async def test_valid_token_bypasses_refresh_logic(app: object) -> None:
     mock_rt.assert_not_called()
     assert resp.status_code == 200
     assert "x-lachesis-access-token" not in resp.headers
+
+
+@pytest.mark.asyncio
+async def test_web_token_as_bearer_returns_401_whether_live_or_expired(app: object) -> None:
+    from auth import WEB_AUDIENCE
+
+    live = _make_valid_jwt(audience=WEB_AUDIENCE)
+    expired = _make_expired_jwt(sid="web-session-1", audience=WEB_AUDIENCE)
+    rt_data = {"user_id": "google-sub", "lachesis_uid": "db-uuid-123", "sid": "web-session-1"}
+
+    with patch("main._db.get_refresh_token_by_sid", return_value=rt_data) as lookup:
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+        ) as client:
+            live_resp = await client.get("/mcp", headers={"Authorization": f"Bearer {live}"})
+            expired_resp = await client.get("/mcp", headers={"Authorization": f"Bearer {expired}"})
+
+    lookup.assert_not_called()
+    assert live_resp.status_code == 401
+    assert expired_resp.status_code == 401
+    assert expired_resp.json()["error"] == "unauthorized"
 
 
 # ---------------------------------------------------------------------------

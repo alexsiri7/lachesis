@@ -7,7 +7,7 @@ import os
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -17,8 +17,15 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 import db
 import web_areas
-from auth import current_db_user_id, decode_jwt_ignoring_expiry, log_id, resolve_user_id_from_jwt
-from oauth import create_jwt, exchange_google_code, google_authorize_url
+from auth import (
+    WEB_AUDIENCE,
+    current_db_user_id,
+    decode_jwt_ignoring_expiry,
+    log_id,
+    resolve_user_id_from_jwt,
+    session_id_of,
+)
+from oauth import JWT_EXPIRY_SECONDS, create_jwt, exchange_google_code, google_authorize_url
 from settings import settings
 from tools.repos import normalize_repo
 
@@ -66,7 +73,7 @@ def _short(number: int) -> str:
 _jinja_env.filters.update(ago=_ago, until=_until, short=_short)
 
 _COOKIE_NAME = "lachesis_web_session"
-_COOKIE_MAX_AGE = 60 * 60 * 24 * 7  # 7 days, matches JWT expiry
+_COOKIE_MAX_AGE = JWT_EXPIRY_SECONDS
 _OAUTH_STATE_COOKIE = "lachesis_oauth_state"
 
 
@@ -83,23 +90,26 @@ def _render(template_name: str, **ctx: Any) -> HTMLResponse:
 def _get_web_user_status(
     request: Request,
 ) -> tuple[str, dict[str, Any] | None]:
-    """Decode the web session cookie.
+    """Decode and verify the web session cookie.
 
     Returns:
-        ("ok", payload)      — valid session
+        ("ok", payload)      — valid session (payload includes sub, email, lachesis_uid, sid)
         ("expired", None)    — JWT exists but has expired
-        ("missing", None)    — no cookie, invalid token, or wrong email
+        ("missing", None)    — no cookie, invalid token, wrong email, or revoked session
     """
     token = request.cookies.get(_COOKIE_NAME)
     if not token or not settings.secret_key:
         return ("missing", None)
-    if decode_jwt_ignoring_expiry(token) is None:
+    if decode_jwt_ignoring_expiry(token, WEB_AUDIENCE) is None:
         return ("missing", None)
-    resolved = resolve_user_id_from_jwt(token)
+    resolved = resolve_user_id_from_jwt(token, WEB_AUDIENCE)
     if resolved is None:
         return ("expired", None)
     sub, email, lachesis_uid = resolved
-    return ("ok", {"sub": sub, "email": email, "lachesis_uid": lachesis_uid})
+    sid = session_id_of(token, WEB_AUDIENCE)
+    if sid and db.get_refresh_token_by_sid(sub, sid) is None:
+        return ("missing", None)
+    return ("ok", {"sub": sub, "email": email, "lachesis_uid": lachesis_uid, "sid": sid})
 
 
 def _waited(since: str, now: datetime) -> str:
@@ -365,13 +375,21 @@ async def web_login(request: Request) -> Response:
     if status == "ok":
         return RedirectResponse(url="/web/", status_code=302)
 
-    expired = request.query_params.get("reason") == "expired"
+    reason = request.query_params.get("reason")
+    expired = reason == "expired"
+    sign_out_everywhere_failed = reason == "sign-out-everywhere"
     state = secrets.token_urlsafe(16)
     base = settings.mcp_base_url.rstrip("/")
     redirect_uri = f"{base}/web/callback"
     login_url = google_authorize_url(redirect_uri, state, offline=False)
 
-    response = _render("login.html", user_email=None, login_url=login_url, expired=expired)
+    response = _render(
+        "login.html",
+        user_email=None,
+        login_url=login_url,
+        expired=expired,
+        sign_out_everywhere_failed=sign_out_everywhere_failed,
+    )
     # Store state in short-lived cookie (10 min) to verify in callback
     response.set_cookie(
         _OAUTH_STATE_COOKIE,
@@ -410,16 +428,24 @@ async def web_callback(request: Request) -> Response:
     google_id = user_data["id"]
     email = user_data["email"]
 
-    lachesis_uid: str | None = None
+    sid = secrets.token_urlsafe(16)
     try:
         db_user = db.upsert_user(google_id, email)
         lachesis_uid = str(db_user["id"])
+        db.create_web_session(
+            google_id,
+            email,
+            lachesis_uid,
+            sid,
+            datetime.now(UTC) + timedelta(seconds=_COOKIE_MAX_AGE),
+        )
     except Exception as exc:
         logger.warning(
-            "web_callback: upsert_user failed for account=%s: %s", log_id(google_id), exc
+            "web_callback: storing session failed for account=%s: %s", log_id(google_id), exc
         )
+        return RedirectResponse(url="/web/login", status_code=302)
 
-    token = create_jwt(google_id, email, lachesis_uid)
+    token = create_jwt(google_id, email, lachesis_uid, sid=sid, audience=WEB_AUDIENCE)
 
     response = RedirectResponse(url="/web/", status_code=302)
     response.set_cookie(
@@ -441,7 +467,17 @@ async def web_callback(request: Request) -> Response:
 
 
 async def web_logout(request: Request) -> Response:
-    """GET /web/logout -- clear session cookie."""
-    response = RedirectResponse(url="/web/login", status_code=302)
+    """GET /web/logout -- revoke web session(s) and clear session cookie."""
+    _, user = _get_web_user_status(request)
+    everywhere = "everywhere" in request.query_params
+    if user:
+        if everywhere:
+            db.delete_web_sessions(user["sub"])
+        elif user["sid"]:
+            db.delete_web_sessions(user["sub"], user["sid"])
+        location = "/web/login"
+    else:
+        location = "/web/login?reason=sign-out-everywhere" if everywhere else "/web/login"
+    response = RedirectResponse(url=location, status_code=302)
     response.delete_cookie(_COOKIE_NAME)
     return response

@@ -190,13 +190,20 @@ def _base_url() -> str:
 
 
 def create_jwt(
-    user_id: str, email: str | None, lachesis_uid: str | None = None, *, sid: str | None = None
+    user_id: str,
+    email: str | None,
+    lachesis_uid: str | None = None,
+    *,
+    sid: str | None = None,
+    audience: str | None = None,
 ) -> str:
     """Mint an HS256 JWT signed with ``settings.secret_key``.
 
     If *lachesis_uid* is provided it is embedded as the ``lachesis_uid`` claim.
-    *sid* ties the token to the refresh token issued with it; only a token carrying
-    one is refreshed automatically once expired.
+    *sid* ties the token to the refresh token or web session issued with it; only
+    a token carrying one without *audience* is refreshed automatically once expired.
+    If *audience* is provided it is embedded as the ``aud`` claim, restricting the
+    token to callers that expect that audience.
     """
     now = datetime.now(UTC)
     payload: dict[str, Any] = {
@@ -210,6 +217,8 @@ def create_jwt(
         payload["lachesis_uid"] = lachesis_uid
     if sid:
         payload["sid"] = sid
+    if audience:
+        payload["aud"] = audience
     return str(jwt.encode(payload, settings.secret_key, algorithm="HS256"))
 
 

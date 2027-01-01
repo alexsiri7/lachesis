@@ -7,17 +7,16 @@ import time
 import jwt
 import pytest
 
-from auth import decode_jwt_ignoring_expiry, log_id, resolve_user_id_from_jwt
+from auth import (
+    decode_jwt_ignoring_expiry,
+    log_id,
+    resolve_user_id_from_jwt,
+)
 
 SECRET = "test-secret"
 
 
-def _make_jwt(
-    sub: str,
-    email: str,
-    lachesis_uid: str | None = None,
-    secret: str = SECRET,
-) -> str:
+def _make_jwt(sub: str, email: str, lachesis_uid: str | None = None, secret: str = SECRET) -> str:
     """Mint a minimal HS256 JWT for testing."""
     payload: dict[str, object] = {"sub": sub, "email": email}
     if lachesis_uid is not None:
@@ -115,10 +114,7 @@ def test_resolve_tuple_shape_is_str_str_str_or_none(monkeypatch: pytest.MonkeyPa
 
 
 def _make_expired_jwt(
-    sub: str,
-    email: str,
-    lachesis_uid: str | None = None,
-    secret: str = SECRET,
+    sub: str, email: str, lachesis_uid: str | None = None, secret: str = SECRET
 ) -> str:
     """Mint an expired HS256 JWT for testing."""
     payload: dict[str, object] = {"sub": sub, "email": email, "exp": int(time.time()) - 1}

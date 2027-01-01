@@ -421,6 +421,7 @@ def testcreate_jwt_omits_lachesis_uid_when_none(monkeypatch: pytest.MonkeyPatch)
     token = create_jwt("sub123", "user@example.com", lachesis_uid=None)
     claims = jwt.decode(token, options={"verify_signature": False})
     assert "lachesis_uid" not in claims
+    assert "aud" not in claims
 
 
 # ---------------------------------------------------------------------------

@@ -33,9 +33,9 @@
 
     .bar { display: flex; justify-content: space-between; align-items: center; gap: 1rem;
            padding: .5rem 1rem; border-bottom: 1px solid var(--line); background: var(--card); }
-    .bar a { display: inline-flex; align-items: center; min-height: 2.75rem; text-decoration: none; }
+    .bar a { display: inline-flex; align-items: center; min-height: 2.75rem; text-decoration: none; white-space: nowrap; }
     .brand { color: var(--ink); font-weight: 700; font-size: 1.125rem; }
-    .bar .out { font-size: .875rem; }
+    .bar .out { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 1rem; font-size: .875rem; }
     main { max-width: 70rem; margin: 0 auto; padding: 1.25rem 1rem 4rem; }
     .back { display: inline-flex; align-items: center; min-height: 2.75rem; font-size: .875rem; }
     .head { margin-bottom: 1.25rem; }
@@ -109,7 +109,12 @@
 <body>
   <header class="bar">
     <a class="brand" href="/web/">Lachesis</a>
-    {% if user_email %}<a class="out" href="/web/logout" title="Signed in as {{ user_email }}">Sign out</a>{% endif %}
+    {% if user_email %}
+    <span class="out">
+      <a href="/web/logout" title="Signed in as {{ user_email }}">Sign out</a>
+      <a href="/web/logout?everywhere=1">Sign out everywhere</a>
+    </span>
+    {% endif %}
   </header>
   <main>
     {% block content %}{% endblock %}

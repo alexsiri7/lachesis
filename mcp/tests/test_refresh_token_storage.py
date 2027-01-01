@@ -478,3 +478,40 @@ def test_migration_043_purges_old_unused_clients_once(pg_refresh_table: Engine) 
         migration_043.upgrade()
 
     assert _client_ids(pg_refresh_table) == {"old_used_expired", "fresh_unused"}
+
+
+def test_web_session_revocation_and_refresh_token_isolation(pg_refresh_table: Engine) -> None:
+    expires = datetime.now(UTC) + timedelta(days=7)
+    mcp_tok = "mcp-tok-" + secrets.token_urlsafe(12)
+    db.upsert_refresh_token(
+        mcp_tok,
+        {"user_id": "u1", "client_id": "c1", "grant": "g1", "sid": "mcp-s1"},
+        datetime.now(UTC) + timedelta(days=30),
+    )
+
+    db.create_web_session("u1", "u1@example.com", "db-u1", "web-s1", expires)
+    db.create_web_session("u1", "u1@example.com", "db-u1", "web-s2", expires)
+    db.create_web_session("u2", "u2@example.com", "db-u2", "other-web-s1", expires)
+
+    assert db.get_refresh_token_by_sid("u1", "web-s1") is not None
+    # Web session sid cannot be redeemed as an opaque refresh token at /oauth/token.
+    assert db.get_refresh_token("web-s1") is None
+    assert db.token_hash("web-s1") not in _stored_tokens(pg_refresh_table)
+
+    # Active refresh token listing excludes web sessions.
+    active = db.list_active_refresh_tokens()
+    assert [row["data"]["sid"] for row in active] == ["mcp-s1"]
+
+    # Signing out one session ends only that one.
+    db.delete_web_sessions("u1", "web-s1")
+    assert db.get_refresh_token_by_sid("u1", "web-s1") is None
+    assert db.get_refresh_token_by_sid("u1", "web-s2") is not None
+    assert db.get_refresh_token_by_sid("u2", "other-web-s1") is not None
+    assert db.get_refresh_token(mcp_tok) is not None
+
+    # Signing out everywhere ends every web session for that user without touching MCP tokens.
+    db.delete_web_sessions("u1")
+    assert db.get_refresh_token_by_sid("u1", "web-s2") is None
+    assert db.get_refresh_token_by_sid("u2", "other-web-s1") is not None
+    assert db.get_refresh_token(mcp_tok) is not None
+    assert [row["data"]["sid"] for row in db.list_active_refresh_tokens()] == ["mcp-s1"]

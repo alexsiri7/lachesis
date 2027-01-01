@@ -115,13 +115,14 @@ def test_a_crashed_sign_in_is_reported_without_its_code_or_email(
     async def exchange(code: str, redirect_uri: str) -> dict[str, Any]:
         return {"id": "g", "email": private["email"]}
 
-    def crash(user_id: str, email: str, lachesis_uid: str | None) -> str:
+    def crash(user_id: str, email: str, lachesis_uid: str | None, **claims: str) -> str:
         new_access_token = private["access_token"]
         raise RuntimeError(f"cannot sign {len(new_access_token)}")
 
     with (
         patch("web.exchange_google_code", exchange),
         patch("web.db.upsert_user", return_value={"id": "u"}),
+        patch("web.db.create_web_session"),
         patch("web.create_jwt", crash),
     ):
         response = client.get(
