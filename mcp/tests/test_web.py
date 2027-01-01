@@ -39,10 +39,12 @@ _TEST_SECRET = "test-secret"
 _TEST_EMAIL = "user@example.com"
 
 
-def _make_jwt(email: str, exp_delta_seconds: int = 3600) -> str:
+def _make_jwt(email: str, exp_delta_seconds: int = 3600, *, lachesis_uid: str | None = None) -> str:
     """Build a real signed JWT suitable for testing."""
     exp = int(time.time()) + exp_delta_seconds
-    payload = {"sub": "google-sub", "email": email, "exp": exp}
+    payload: dict[str, object] = {"sub": "google-sub", "email": email, "exp": exp}
+    if lachesis_uid is not None:
+        payload["lachesis_uid"] = lachesis_uid
     return str(jwt.encode(payload, _TEST_SECRET, algorithm="HS256"))
 
 
@@ -597,16 +599,6 @@ def _assert_web_security_headers(resp: httpx.Response, *, https: bool) -> None:
         assert "strict-transport-security" not in resp.headers
 
 
-def _signed_in_jwt() -> str:
-    payload = {
-        "sub": "google-sub",
-        "email": _TEST_EMAIL,
-        "lachesis_uid": "db-uuid",
-        "exp": int(time.time()) + 3600,
-    }
-    return str(jwt.encode(payload, _TEST_SECRET, algorithm="HS256"))
-
-
 @pytest.mark.parametrize(
     ("base_url", "https"),
     [("https://lachesis.example.com", True), ("http://localhost:8000", False)],
@@ -669,7 +661,7 @@ async def test_web_responses_carry_security_headers(
         MagicMock(return_value=[{"repo": "owner/repo", "name": "repo"}]),
     )
 
-    signed_in = _signed_in_jwt()
+    signed_in = _make_jwt(_TEST_EMAIL, lachesis_uid="db-uuid")
     expired = _make_jwt(_TEST_EMAIL, exp_delta_seconds=-1)
 
     async with httpx.AsyncClient(
@@ -750,7 +742,7 @@ async def test_dashboard_csp_nonce_allows_only_its_card_script(
     async with httpx.AsyncClient(
         transport=ASGITransport(app=app),  # type: ignore[arg-type]
         base_url="http://test",
-        cookies={_COOKIE_NAME: _signed_in_jwt()},
+        cookies={_COOKIE_NAME: _make_jwt(_TEST_EMAIL, lachesis_uid="db-uuid")},
     ) as client:
         first = await client.get("/web/")
         second = await client.get("/web/")

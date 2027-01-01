@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import logging
 import os
 import secrets
@@ -97,31 +96,16 @@ def security_headers(*, nonce: str | None = None) -> dict[str, str]:
     return headers
 
 
-def apply_security_headers(response: Response, *, nonce: str | None = None) -> Response:
-    """Attach any missing web view security headers to *response*."""
-    for name, value in security_headers(nonce=nonce).items():
-        response.headers.setdefault(name, value)
-    return response
-
-
-def _with_security_headers(
-    handler: Callable[[Request], Awaitable[Response]],
-) -> Callable[[Request], Awaitable[Response]]:
-    @functools.wraps(handler)
-    async def wrapped(request: Request) -> Response:
-        return apply_security_headers(await handler(request))
-
-    return wrapped
-
-
 def _render(template_name: str, **ctx: Any) -> HTMLResponse:
     nonce = secrets.token_urlsafe(16) if template_name == "home.html" else None
+    headers = None
     if nonce is not None:
         ctx = {**ctx, "csp_nonce": nonce}
+        headers = {
+            "Content-Security-Policy": security_headers(nonce=nonce)["Content-Security-Policy"]
+        }
     tmpl = _jinja_env.get_template(template_name)
-    response = HTMLResponse(tmpl.render(**ctx))
-    apply_security_headers(response, nonce=nonce)
-    return response
+    return HTMLResponse(tmpl.render(**ctx), headers=headers)
 
 
 def _get_web_user_status(
@@ -332,7 +316,6 @@ async def _read(area: str, read: _Read, author: _Author) -> dict[str, Any]:
         current_db_user_id.reset(token)
 
 
-@_with_security_headers
 async def web_index(request: Request) -> Response:
     """GET /web/ -- the dashboard: a card per area, opened without waiting for GitHub."""
     author = _author(request)
@@ -350,7 +333,6 @@ async def web_index(request: Request) -> Response:
     return _render("home.html", user_email=author.email, cards=cards)
 
 
-@_with_security_headers
 async def web_card(request: Request) -> Response:
     """GET /web/cards/{area} -- the inside of a dashboard card, once GitHub has been read."""
     key = request.path_params["area"]
@@ -364,7 +346,6 @@ async def web_card(request: Request) -> Response:
     return _render(f"cards/{key}.html", c=await _read(key, area.card, author))
 
 
-@_with_security_headers
 async def web_area(request: Request) -> Response:
     """GET /web/{area} -- one area in full."""
     key = request.path_params["area"]
@@ -382,7 +363,6 @@ async def web_area(request: Request) -> Response:
     )
 
 
-@_with_security_headers
 async def web_project(request: Request) -> Response:
     """GET /web/projects/{owner}/{name} -- one registered repository."""
     author = _author(request)
@@ -407,7 +387,6 @@ async def web_project(request: Request) -> Response:
     )
 
 
-@_with_security_headers
 async def web_login(request: Request) -> Response:
     """GET /web/login -- show login page with Google sign-in button."""
     status, user = _get_web_user_status(request)
@@ -433,7 +412,6 @@ async def web_login(request: Request) -> Response:
     return response
 
 
-@_with_security_headers
 async def web_callback(request: Request) -> Response:
     """GET /web/callback -- Google OAuth callback; sets session cookie."""
     qp = request.query_params
@@ -490,7 +468,6 @@ async def web_callback(request: Request) -> Response:
     return response
 
 
-@_with_security_headers
 async def web_logout(request: Request) -> Response:
     """GET /web/logout -- clear session cookie."""
     response = RedirectResponse(url="/web/login", status_code=302)
