@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import time
 from datetime import UTC, datetime, timedelta
@@ -237,6 +238,53 @@ async def test_web_login_valid_session_redirects_to_dashboard(
 
     assert resp.status_code == 302
     assert resp.headers["location"] == "/web/"
+
+
+async def test_dashboard_401_redirect_shows_expired_message_on_login_page(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dashboard's 401 redirect target must trigger the expired-session login message."""
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    monkeypatch.setattr("web.settings.mcp_base_url", "http://test")
+    token = str(
+        jwt.encode(
+            {
+                "sub": "google-sub",
+                "email": _TEST_EMAIL,
+                "lachesis_uid": "db-uuid",
+                "exp": int(time.time()) + 3600,
+            },
+            _TEST_SECRET,
+            algorithm="HS256",
+        )
+    )
+
+    with (
+        patch("web.db.list_repos", return_value=[]),
+        patch("web._read", new=AsyncMock(return_value={"error": True})),
+    ):
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app),  # type: ignore[arg-type]
+            base_url="http://test",
+            follow_redirects=False,
+        ) as client:
+            client.cookies.set(_COOKIE_NAME, token)
+            home_resp = await client.get("/web/")
+            assert home_resp.status_code == 200
+            match = re.search(
+                r'status\s*===\s*401\)\s*\{\s*location\.href\s*=\s*"([^"]+)"',
+                home_resp.text,
+            )
+            assert match is not None
+            redirect_target = match.group(1)
+
+            client.cookies.clear()
+            login_resp = await client.get(redirect_target)
+
+    assert login_resp.status_code == 200
+    assert "session has expired" in login_resp.text.lower()
+    assert "Reconnect with Google" in login_resp.text
 
 
 def test_extracts_section_in_middle():
