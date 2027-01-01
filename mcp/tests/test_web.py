@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 import time
 from datetime import UTC, datetime, timedelta
@@ -38,10 +39,12 @@ _TEST_SECRET = "test-secret"
 _TEST_EMAIL = "user@example.com"
 
 
-def _make_jwt(email: str, exp_delta_seconds: int = 3600) -> str:
+def _make_jwt(email: str, exp_delta_seconds: int = 3600, *, lachesis_uid: str | None = None) -> str:
     """Build a real signed JWT suitable for testing."""
     exp = int(time.time()) + exp_delta_seconds
-    payload = {"sub": "google-sub", "email": email, "exp": exp}
+    payload: dict[str, object] = {"sub": "google-sub", "email": email, "exp": exp}
+    if lachesis_uid is not None:
+        payload["lachesis_uid"] = lachesis_uid
     return str(jwt.encode(payload, _TEST_SECRET, algorithm="HS256"))
 
 
@@ -474,6 +477,7 @@ async def test_web_callback_starts_a_secure_session(app: object, web_sign_in: No
 
     assert resp.status_code == 302
     assert resp.headers["location"] == "/web/"
+    _assert_web_security_headers(resp, https=True)
     cookies = {c.split("=", 1)[0]: c for c in resp.headers.get_list("set-cookie")}
     session = cookies[_COOKIE_NAME]
     attributes = {part.strip().lower() for part in session.split(";")[1:]}
@@ -572,3 +576,186 @@ async def test_web_route_never_logs_sub_when_lachesis_uid_missing(
     assert caplog.records
     assert google_sub not in caplog.text
     assert _TEST_EMAIL not in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Security headers across all web view responses
+# ---------------------------------------------------------------------------
+
+
+def _assert_web_security_headers(resp: httpx.Response, *, https: bool) -> None:
+    csp = resp.headers["content-security-policy"]
+    assert "default-src 'none'" in csp
+    assert "style-src 'unsafe-inline'" in csp
+    assert "base-uri 'none'" in csp
+    assert "form-action 'none'" in csp
+    assert "frame-ancestors 'none'" in csp
+    assert resp.headers["x-frame-options"] == "DENY"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+    if https:
+        assert resp.headers["strict-transport-security"] == "max-age=31536000"
+    else:
+        assert "strict-transport-security" not in resp.headers
+
+
+@pytest.mark.parametrize(
+    ("base_url", "https"),
+    [("https://lachesis.example.com", True), ("http://localhost:8000", False)],
+)
+async def test_web_responses_carry_security_headers(
+    app: object, monkeypatch: pytest.MonkeyPatch, base_url: str, https: bool
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    monkeypatch.setattr("web.settings.mcp_base_url", base_url)
+    monkeypatch.setattr("web.db.list_repos", MagicMock(return_value=[{"repo_name": "owner/repo"}]))
+    monkeypatch.setattr(
+        "web_areas.read_runs",
+        MagicMock(
+            return_value={
+                "days": 7,
+                "count": 0,
+                "tokens": 0,
+                "listed": [],
+                "last_day": {"count": 0, "tokens": 0},
+                "models": [],
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "web_areas.read_models",
+        AsyncMock(return_value={"others": [], "claude": []}),
+    )
+    monkeypatch.setattr(
+        "web_areas.read_project",
+        AsyncMock(
+            return_value={
+                "repo": "owner/repo",
+                "name": "repo",
+                "questions": [],
+                "errors": {},
+                "backlog": [],
+                "specs": {"changes": [], "gaps": {}},
+                "requirements": [],
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "web_areas.read_open_questions",
+        MagicMock(return_value={"questions": [], "issues": [], "unreadable": []}),
+    )
+    monkeypatch.setattr(
+        "web_areas.read_fuel_area",
+        AsyncMock(
+            return_value={
+                "fuel": {"reported": False, "accounts": []},
+                "factory_groups": [],
+                "sprint": None,
+                "velocity": [],
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "web_areas.list_projects",
+        MagicMock(return_value=[{"repo": "owner/repo", "name": "repo"}]),
+    )
+
+    signed_in = _make_jwt(_TEST_EMAIL, lachesis_uid="db-uuid")
+    expired = _make_jwt(_TEST_EMAIL, exp_delta_seconds=-1)
+
+    async with httpx.AsyncClient(
+        transport=ASGITransport(app=app),  # type: ignore[arg-type]
+        base_url="http://test",
+        follow_redirects=False,
+    ) as client:
+        cases = [
+            # Signed-out pages, redirects and errors
+            (await client.get("/", headers={"Accept": "text/html"}), 302),
+            (await client.get("/web/"), 302),
+            (await client.get("/web/login"), 200),
+            (await client.get("/web/callback"), 302),
+            (await client.get("/web/logout"), 302),
+            (await client.get("/web/cards/projects"), 401),
+            (await client.get("/web/cards/unknown"), 404),
+            (await client.get("/web/unknown"), 404),
+            (await client.get("/web/extra/unmatched/path"), 404),
+            (await client.post("/web/"), 405),
+        ]
+        # Expired session redirect
+        client.cookies.set(_COOKIE_NAME, expired)
+        cases.append((await client.get("/web/"), 302))
+        # Signed-in pages, cards, redirects and 404
+        client.cookies.set(_COOKIE_NAME, signed_in)
+        cases.extend(
+            [
+                (await client.get("/web/"), 200),
+                (await client.get("/web/cards/models"), 200),
+                (await client.get("/web/runs"), 200),
+                (await client.get("/web/projects/owner/repo"), 200),
+                (await client.get("/web/projects/owner/missing"), 404),
+                (await client.get("/web/login"), 302),
+            ]
+        )
+
+    for resp, expected_status in cases:
+        assert resp.status_code == expected_status
+        _assert_web_security_headers(resp, https=https)
+
+
+async def test_dashboard_csp_nonce_allows_only_its_card_script(
+    app: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("web.settings.secret_key", _TEST_SECRET)
+    monkeypatch.setattr("web.settings.allowed_email", _TEST_EMAIL)
+    monkeypatch.setattr("web.db.list_repos", MagicMock(return_value=[]))
+    monkeypatch.setattr(
+        "web_areas.read_open_questions",
+        MagicMock(return_value={"questions": [], "issues": [], "unreadable": []}),
+    )
+    monkeypatch.setattr(
+        "web_areas.read_runs",
+        MagicMock(
+            return_value={
+                "days": 7,
+                "count": 0,
+                "tokens": 0,
+                "listed": [],
+                "last_day": {"count": 0, "tokens": 0},
+                "models": [],
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "web_areas.read_fuel_area",
+        AsyncMock(
+            return_value={
+                "fuel": {"reported": False, "accounts": []},
+                "factory_groups": [],
+                "sprint": None,
+                "velocity": [],
+            }
+        ),
+    )
+    monkeypatch.setattr("web_areas.list_projects", MagicMock(return_value=[]))
+
+    async with httpx.AsyncClient(
+        transport=ASGITransport(app=app),  # type: ignore[arg-type]
+        base_url="http://test",
+        cookies={_COOKIE_NAME: _make_jwt(_TEST_EMAIL, lachesis_uid="db-uuid")},
+    ) as client:
+        first = await client.get("/web/")
+        second = await client.get("/web/")
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    csp1 = first.headers["content-security-policy"]
+    csp2 = second.headers["content-security-policy"]
+    m1 = re.search(r"script-src 'nonce-([^']+)'", csp1)
+    m2 = re.search(r"script-src 'nonce-([^']+)'", csp2)
+    assert m1 is not None and m2 is not None
+    assert m1.group(1) != m2.group(1)
+    assert "connect-src 'self'" in csp1
+    assert "'unsafe-inline'" not in csp1.split("script-src", 1)[1].split(";", 1)[0]
+    assert f'<script nonce="{m1.group(1)}">' in first.text
+    assert 'data-card="/web/cards/' in first.text

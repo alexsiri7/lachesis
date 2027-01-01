@@ -75,9 +75,37 @@ _OAUTH_STATE_COOKIE = "lachesis_oauth_state"
 # ---------------------------------------------------------------------------
 
 
+def security_headers(*, nonce: str | None = None) -> dict[str, str]:
+    """Browser-side security headers for web view responses."""
+    script_and_connect = (
+        f"script-src 'nonce-{nonce}'; connect-src 'self'; " if nonce is not None else ""
+    )
+    csp = (
+        f"default-src 'none'; {script_and_connect}"
+        "style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; "
+        "frame-ancestors 'none'"
+    )
+    headers = {
+        "Content-Security-Policy": csp,
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+    }
+    if settings.mcp_base_url.startswith("https"):
+        headers["Strict-Transport-Security"] = "max-age=31536000"
+    return headers
+
+
 def _render(template_name: str, **ctx: Any) -> HTMLResponse:
+    nonce = secrets.token_urlsafe(16) if template_name == "home.html" else None
+    headers = None
+    if nonce is not None:
+        ctx = {**ctx, "csp_nonce": nonce}
+        headers = {
+            "Content-Security-Policy": security_headers(nonce=nonce)["Content-Security-Policy"]
+        }
     tmpl = _jinja_env.get_template(template_name)
-    return HTMLResponse(tmpl.render(**ctx))
+    return HTMLResponse(tmpl.render(**ctx), headers=headers)
 
 
 def _get_web_user_status(

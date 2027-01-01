@@ -16,7 +16,7 @@
   </section>
   {% endfor %}
 </div>
-<script>
+<script nonce="{{ csp_nonce }}">
   // Cards that read GitHub fill in on their own, each as soon as it has been read.
   for (const body of document.querySelectorAll("[data-card]")) {
     fetch(body.dataset.card, { credentials: "same-origin" }).then(async (response) => {
